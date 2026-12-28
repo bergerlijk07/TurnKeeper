@@ -4,12 +4,14 @@
 Works from hook JSON on stdin (Claude Code and GitHub Copilot in VS Code).
 Settings (environment variables): TURN_WARN (15), TURN_LIMIT (25),
 TURN_DAILY_WARN (50), TURN_TOTAL_WARN (500), TURN_NOTIFY (1, macOS pop-ups),
-TURN_TOKEN_LIMIT (0) and TURN_COST_LIMIT (0, US dollars) per chat, Claude Code only.
+TURN_TOKEN_LIMIT (0) and TURN_COST_LIMIT (0, US dollars) per chat, TURN_CONTEXT_WARN (150000);
+the last three are Claude Code only.
 Install for all projects:  python3 turn_limit.py --install
 Remove the hooks:          python3 turn_limit.py --uninstall
 Show usage counts:         python3 turn_limit.py --usage
 Show the last 7 days:      python3 turn_limit.py --report
 Suggest a turn limit:      python3 turn_limit.py --recommend
+Import past Claude chats:  python3 turn_limit.py --import
 """
 import hashlib
 import json
@@ -17,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -69,6 +72,9 @@ COST_LIMIT = money("TURN_COST_LIMIT", "costLimit")
 SAVE_PROMPTS = SETTINGS.get("savePrompts", True) is not False
 TOPIC_NUDGE = SETTINGS.get("topicNudge", True) is not False
 PROMPT_COACH = SETTINGS.get("promptCoach", True) is not False
+CONTEXT_WARN = number("TURN_CONTEXT_WARN", "contextWarn", 150_000)
+CACHE_WARN = SETTINGS.get("cacheWarn", True) is not False
+COLD_CONTEXT = 50_000  # tokens; below this an expired cache costs little to rebuild
 CONTINUE_LINK = SETTINGS.get("continueLink")  # opens the extension, which starts the new chat
 
 
@@ -86,11 +92,12 @@ def locked(path):
     """Keep two chats from overwriting each other's counts."""
     path.parent.mkdir(exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as lock:
-        try:
-            import fcntl  # not on Windows
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # released when the file closes
+        else:
+            import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
-        except ImportError:
-            pass
         yield
 
 
@@ -156,7 +163,8 @@ def transcript_usage(path):
     and its subagents. The last is numbers and a model name only, for the coaching tips."""
     main_file = Path(path)
     messages = {}
-    big = 0  # very large tool results, re-sent with every later turn
+    tools = {}  # tool call ID -> tool name
+    big = []  # days of very large tool results, which every later turn re-sends
     for file in [main_file, *main_file.with_suffix("").glob("subagents/*.jsonl")]:
         try:
             lines = file.open(errors="replace")
@@ -169,16 +177,24 @@ def transcript_usage(path):
                     message = entry["message"]
                     if entry["type"] == "assistant" and message.get("usage"):
                         # One reply spans several lines; the last has the final counts.
-                        messages[message.get("id") or (file, number_)] = (file == main_file, message)
+                        messages[message.get("id") or (file, number_)] = (
+                            file == main_file, entry.get("timestamp"), message)
+                        content = message.get("content")
+                        for part in content if isinstance(content, list) else []:
+                            if isinstance(part, dict) and part.get("type") == "tool_use":
+                                tools[part.get("id")] = str(part.get("name"))
                     elif entry["type"] == "user" and file == main_file:
-                        big += sum(result_size(part) > BIG_RESULT for part in message["content"]
-                                   if isinstance(part, dict) and part.get("type") == "tool_result")
+                        big += [local_day(entry.get("timestamp")) for part in message["content"]
+                                if isinstance(part, dict) and part.get("type") == "tool_result"
+                                and result_size(part) > BIG_RESULT]
                 except (ValueError, KeyError, TypeError, AttributeError):
                     pass
     tokens, cost, unpriced = 0, 0.0, False
     kinds = {"input": 0.0, "write": 0.0, "read": 0.0, "output": 0.0}
     subagents, peak, rebuilds, replies, models = 0.0, 0, 0, 0, {}
-    for main, message in messages.values():
+    days, timeline = {}, []  # day -> [tokens, dollars, rebuilds, big results]
+    context, last_reply, lifetime, last_model = 0, 0, 300, ""
+    for main, stamp, message in messages.values():
         use = message["usage"]
         fresh = use.get("input_tokens") or 0
         write = use.get("cache_creation_input_tokens") or 0
@@ -186,12 +202,21 @@ def transcript_usage(path):
         out = use.get("output_tokens") or 0
         hour = (use.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
         tokens += fresh + write + read + out
+        day = days.setdefault(local_day(stamp), [0, 0.0, 0, 0])
+        day[0] += fresh + write + read + out
         if main:
             replies += 1
             peak = max(peak, fresh + write + read)
             # Most of the context written again, not read: the cache had expired or changed.
-            rebuilds += replies > 1 and write >= 20_000 and write > read
+            rebuilt = replies > 1 and write >= 20_000 and write > read
+            rebuilds += rebuilt
+            day[2] += rebuilt
         model = re.sub(r"(-\d{8})?(\[1m\])?$", "", str(message.get("model")))
+        if main and fresh + write + read:
+            context, last_reply, last_model = fresh + write + read, epoch(stamp), model
+            timeline.append(context)
+            if write:
+                lifetime = 3600 if hour else 300
         price = PRICES.get(model)
         if model == "claude-haiku-5-5" and fresh + write + read > 100_000:
             price = HAIKU_LONG
@@ -202,18 +227,52 @@ def transcript_usage(path):
                 kinds[kind] += value / 1_000_000
             spent = sum(parts.values()) / 1_000_000
             cost += spent
+            day[1] += spent
             models[model] = models.get(model, 0) + spent
             if not main:
                 subagents += spent
         elif fresh + write + read + out:
             unpriced = True
     detail = {kind: round(value, 4) for kind, value in kinds.items()}
-    detail.update(subagents=round(subagents, 4), peak=peak, rebuilds=rebuilds, bigResults=big,
-                  model=max(models, key=models.get) if models else "")
+    for name in big:
+        days.setdefault(name, [0, 0.0, 0, 0])[3] += 1
+    days.pop("", None)  # entries without a time
+    names = list(tools.values())
+    detail.update(subagents=round(subagents, 4), peak=peak, rebuilds=rebuilds, bigResults=len(big),
+                  model=max(models, key=models.get) if models else "",
+                  models={name: round(value, 4) for name, value in models.items()},
+                  days={name: [t, round(c, 4), r, b] for name, (t, c, r, b) in days.items()},
+                  tools={name: names.count(name) for name in set(names)},
+                  timeline=timeline[-60:], context=context, lastReply=last_reply,
+                  lifetime=lifetime, lastModel=last_model)
     return tokens, cost, unpriced, detail
 
 
 BIG_RESULT = 40_000  # characters, roughly 10,000 tokens
+
+
+def epoch(stamp):
+    """Seconds since 1970 for a transcript time such as 2026-12-28T06:12:00.000Z, or 0."""
+    try:
+        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+def local_day(stamp):
+    seconds = epoch(stamp)
+    return f"{datetime.fromtimestamp(seconds):%Y-%m-%d}" if seconds else ""
+
+
+def cold_cache(detail):
+    """Estimated dollars to write a large, expired context again, or None if not cold."""
+    context, last = detail.get("context", 0), detail.get("lastReply", 0)
+    if context < COLD_CONTEXT or not last or time.time() - last <= detail.get("lifetime", 300):
+        return None
+    price = PRICES.get(detail.get("lastModel"))
+    if not price:
+        return 0.0
+    return context * price[2 if detail.get("lifetime") == 3600 else 1] / 1_000_000
 
 
 def result_size(part):
@@ -356,6 +415,80 @@ def recommend():
     return {"limit": limit, "reason": f"3 in 4 of your last {len(chats)} chats finished within {limit} turns."}
 
 
+def past_chat(path):
+    """(project, turn times) from a Claude Code transcript. No prompt text is kept."""
+    project, turns = "", []
+    with path.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            try:
+                entry = json.loads(line)
+                project = project or str(entry.get("cwd") or "")
+                if entry.get("type") != "user" or entry.get("isMeta") or entry.get("isSidechain") \
+                        or entry.get("isCompactSummary"):
+                    continue
+                content = entry["message"]["content"]
+                if isinstance(content, list):
+                    if any(part.get("type") == "tool_result" for part in content):
+                        continue
+                    content = " ".join(str(part.get("text", "")) for part in content)
+                # Commands, interruptions and this hook's own request are not turns.
+                if not content.startswith(("<command-", "<local-command", "[Request interrupted", MARK)) \
+                        and epoch(entry.get("timestamp")):
+                    turns.append(epoch(entry["timestamp"]))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+    return project, turns
+
+
+def import_history():
+    """Fill the graphs from chats made before TurnKeeper recorded them. Safe to run again.
+
+    Imported turns are stored apart from the live counts, so they never trigger a warning.
+    """
+    oldest = time.time() - 90 * 86400  # sessions older than this are pruned
+    known = read_sessions()
+    found = {}
+    for path in (Path.home() / ".claude" / "projects").glob("*/*.jsonl"):
+        sid = re.sub(r"[^A-Za-z0-9_-]", "", path.stem)
+        if (known.get(sid, {}).get("detail") or {}).get("days"):
+            continue
+        try:
+            if path.stat().st_mtime < oldest:
+                continue
+            project, turns = past_chat(path)
+            if not turns:
+                continue
+            tokens, cost, unpriced, detail = transcript_usage(path)
+        except OSError:
+            continue
+        found[sid] = (project, turns, {"tokens": tokens, "cost": round(cost, 4),
+                                       "costPartial": unpriced, "detail": detail})
+
+    def stamp(seconds):
+        return datetime.fromtimestamp(seconds).isoformat(timespec="seconds")
+
+    new = []
+    with locked(SESSIONS):
+        sessions = read_sessions()
+        for sid, (project, turns, totals) in found.items():
+            if sid in sessions:  # recorded live: add only what was measured
+                sessions[sid].update(totals)
+                continue
+            sessions[sid] = {"started": stamp(min(turns)), "updated": stamp(max(turns)),
+                             "project": project, "tool": "claude", "turns": len(turns),
+                             "limit": LIMIT, "repeats": 0, "handoff": "", "imported": True, **totals}
+            new.append(turns)
+        save_json(SESSIONS, sessions)
+    with locked(USAGE):
+        usage = read_usage()
+        for turns in new:
+            for seconds in turns:
+                day = usage.setdefault("imported", {}).setdefault(stamp(seconds)[:10], {})
+                day["claude"] = day.get("claude", 0) + 1
+        save_json(USAGE, usage)
+    return len(found)
+
+
 def read_usage():
     try:
         return json.loads(USAGE.read_text())
@@ -441,7 +574,11 @@ OURS = (".turnkeeper/turn_limit.py", ".agent-turns/turn_limit.py")
 def setup(install):
     home = Path.home()
     script = home / ".turnkeeper" / "turn_limit.py"
+    windows = os.name == "nt"
     command = 'python3 "$HOME/.turnkeeper/turn_limit.py"'
+    if windows:  # PowerShell syntax; -X utf8 because the default encoding is not UTF-8
+        command = f'& "{Path(sys.executable).as_posix()}" -X utf8 "{script.as_posix()}"'
+    shell = {"shell": "powershell"} if windows else {}
     claude = home / ".claude" / "settings.json"
     copilot = home / ".copilot" / "hooks" / "turnkeeper.json"
     # Invalid JSON raises here, before anything is changed.
@@ -462,7 +599,7 @@ def setup(install):
             if others:
                 groups.append({**group, "hooks": others})
         if install:
-            groups.append({"hooks": [{"type": "command", "command": command + " --claude"}]})
+            groups.append({"hooks": [{"type": "command", "command": command + " --claude", **shell}]})
         if groups:
             hooks[event] = groups
         else:
@@ -475,7 +612,8 @@ def setup(install):
         if Path(__file__).resolve() != script.resolve():
             script.write_text(Path(__file__).read_text())
         copilot.parent.mkdir(parents=True, exist_ok=True)
-        entries = {e: [{"type": "command", "command": command}]
+        entry = {"type": "command", "command": command, **({"windows": command} if windows else {})}
+        entries = {e: [entry]
                    for e in ["UserPromptSubmit", "PreToolUse", "Stop", "PreCompact"]}
         copilot.write_text(json.dumps({"version": 1, "hooks": entries}, indent=2) + "\n")
     else:
@@ -495,6 +633,9 @@ def setup(install):
 def main():
     if "--install" in sys.argv or "--uninstall" in sys.argv:
         setup("--install" in sys.argv)
+        return 0
+    if "--import" in sys.argv:
+        print(f"Imported {import_history()} past Claude Code chats.")
         return 0
     if "--usage" in sys.argv:
         show_usage()
@@ -530,7 +671,8 @@ def main():
         state = {}
     for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
                        ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
-                       ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", "")):
+                       ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", ""),
+                       ("contextWarned", False), ("coldSeen", 0), ("compacted", -1)):
         state.setdefault(key, empty)
     if not SAVE_PROMPTS:
         state.update(prompts=[], words=[], last_reply="")
@@ -543,6 +685,11 @@ def main():
         except OSError:
             pass
     share, spent = budget_used(state)
+    # After /compact the recorded context size is out of date until the next reply.
+    if event == "PreCompact":
+        state["compacted"] = state["detail"].get("lastReply", 0)
+    fresh_size = state["detail"].get("lastReply", 0) != state["compacted"]
+    context = state["detail"].get("context", 0) if fresh_size else 0
 
     code, out, extra = 0, {}, {}
     if event == "UserPromptSubmit":
@@ -551,10 +698,21 @@ def main():
             clean = " ".join(redact(prompt).split())[:300]
             turns_over = 0 < LIMIT <= state["turns"]
             mark = hashed([prompt.strip().lower()])[0]
+            last = state["detail"].get("lastReply", 0)
+            # Slash commands such as /compact must always get through.
+            cold = (cold_cache(state["detail"]) if CACHE_WARN and context and not turns_over
+                    and share < 1 and not prompt.startswith("/") and state["coldSeen"] != last else None)
             if PROMPT_COACH and not turns_over and share < 1 and vague(prompt) and state["coached"] != mark:
                 state["coached"] = mark
                 print("TurnKeeper: this prompt is vague, so it was not counted. Say what to "
                       "change and where, or send it again unchanged to use it as is.", file=sys.stderr)
+                code = 2
+            elif cold is not None:
+                state["coldSeen"] = last
+                price = f", about ${cold:.2f} at list prices" if cold else ""
+                print(f"TurnKeeper: the cache has expired, so this prompt rewrites {short(context)} "
+                      f"tokens of context{price}. It was not sent or counted. Send it again to go "
+                      "ahead, or start a new chat.", file=sys.stderr)
                 code = 2
             elif share >= 1:
                 extra = {"blocked": datetime.now().isoformat(), "blockReason": "budget"}
@@ -578,6 +736,12 @@ def main():
                         messages.append(f"Last turn: the next prompt will be blocked. Handoff file: {doc}")
                     elif 0 < WARN <= state["turns"]:
                         messages.append(f"Turn {state['turns']} of {LIMIT or 'no limit'}. Handoff file: {doc}")
+                    if CONTEXT_WARN <= 0 or context < CONTEXT_WARN:
+                        state["contextWarned"] = False
+                    elif not state["contextWarned"]:
+                        state["contextWarned"] = True
+                        messages.append(f"Context is {short(context)} tokens and is re-sent every "
+                                        "turn. Run /compact or start a new chat.")
                     if share >= .8:
                         messages.append(f"Budget: {spent}.")
                     if topic and TOPIC_NUDGE and not state["nudged"]:
