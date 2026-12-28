@@ -8,6 +8,7 @@ An independent project, not affiliated with Anthropic, GitHub or Microsoft.
 - Limits turns per chat. Claude Code blocks the prompt; Copilot may only deny tool calls.
 - Warns on daily and all-time turn counts. Turns are not tokens or cost.
 - Dashboard (the **Dashboard** button in the status bar, or **TurnKeeper: Dashboard**): the limits that are set, totals, turns per day and recent chats, read from your own machine.
+- Coaching (on the dashboard): where tokens went, such as long history, cache rebuilds or repeated prompts, and what to do about it. Token findings are Claude Code only.
 - Status bar meter: this chat's turn out of the limit (or just the limit before a chat starts), and today's total. Hover to see the limits that are set; click it to open the dashboard. Warns on the last turn.
 - **Continue in New Chat** opens a fresh chat with the handoff prompt filled in. You press send. The blocked message has a link that does the same, if your chat shows it as clickable.
 - Token and cost budget per chat (Claude Code only, off by default).

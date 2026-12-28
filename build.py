@@ -96,6 +96,6 @@ out = here / f"{package['name']}-{package['version']}.vsix"
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     z.writestr("[Content_Types].xml", types)
-    for name in ["package.json", "extension.js", "dashboard.js", "turn_limit.py", "README.md"]:
+    for name in ["package.json", "extension.js", "dashboard.js", "coach.js", "turn_limit.py", "README.md"]:
         z.write(here / name, f"extension/{name}")
 print("Built", out)

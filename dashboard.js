@@ -1,6 +1,7 @@
 // The dashboard page. HTML, CSS and SVG with no scripts, built from the local files.
 // Its only links open Settings.
 const path = require('path');
+const { coach } = require('./coach');
 
 const escape = (value) => String(value).replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -104,6 +105,20 @@ function projects(chats) {
     + '</section>';
 }
 
+function coaching(chats) {
+  const { measured, findings } = coach(chats);
+  const tips = findings.slice(0, 4).map((item) => `<div class="tip"><div class="head"><b>${escape(item.title)}</b>`
+    + `<b>${escape(item.cost)}</b></div><div class="muted">${escape(item.seen)}</div>`
+    + `<div>${escape(item.tip)}</div></div>`).join('');
+  const empty = measured ? 'Nothing stands out in your recorded chats.'
+    : 'Token details appear after your next reply in a Claude Code chat.';
+  return '<section class="card list"><div class="head"><h3>Where your tokens go</h3>'
+    + `<span class="muted">from ${plural(measured, 'Claude Code chat')}</span></div>`
+    + (tips ? `${tips}<div class="muted">Amounts are estimates at list prices. They can overlap, `
+      + 'and not all of it is avoidable.</div>' : `<div class="muted">${empty}</div>`)
+    + '</section>';
+}
+
 function render(usage, sessions, limits, now = new Date()) {
   const chats = Object.values(sessions)
     .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
@@ -183,6 +198,7 @@ tr:last-child td{border-bottom:0}
 th{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground,#666)}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .turns span{display:inline-block;width:28px;font-variant-numeric:tabular-nums} .turns .track{display:inline-block;width:80px;vertical-align:middle}
+.tip{padding:10px 0;border-bottom:1px solid var(--line)} .tip:last-of-type{margin-bottom:8px}
 .rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px 24px;margin-top:12px}
 </style>
 </head>
@@ -201,6 +217,7 @@ ${stat('Estimated cost', money(sum(chats, 'cost')), 'At list prices, not your bi
 ${activity(days, now)}
 ${projects(chats)}
 </div>
+${coaching(chats)}
 <section class="card list"><div class="head"><h3>Recent chats</h3>
 <span class="muted">${plural(chats.length, 'chat')} recorded · ${blocked} blocked · ${plural(usage.total || 0, 'turn')} in total</span></div>
 <div class="scroll"><table>

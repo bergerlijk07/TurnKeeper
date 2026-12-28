@@ -106,6 +106,23 @@ class Hook(unittest.TestCase):
         self.assertAlmostEqual(self.chat()["cost"], 0.013)
         self.assertEqual(self.chat()["turns"], 0)
 
+    def test_records_where_tokens_went(self):
+        def reply(number, write, read):
+            return json.dumps({"type": "assistant", "message": {
+                "id": f"m{number}", "model": "claude-sonnet-5-6",
+                "usage": {"cache_creation_input_tokens": write, "cache_read_input_tokens": read}}})
+
+        result = json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "content": [{"type": "text", "text": "x" * 50000}]}]}})
+        transcript = self.home / "chat.jsonl"
+        transcript.write_text("\n".join([reply(1, 30000, 0), result, reply(2, 1000, 30000),
+                                         reply(3, 40000, 0)]) + "\n")
+        self.prompt("add a login page", transcript_path=str(transcript))
+        detail = self.chat()["detail"]
+        self.assertEqual((detail["rebuilds"], detail["bigResults"], detail["peak"]), (1, 1, 40000))
+        self.assertAlmostEqual(detail["write"], .1775)
+        self.assertEqual(detail["model"], "claude-sonnet-5-6")
+
     def test_new_topic_nudge(self):
         for text in ("build the login form", "validate the login form", "test the login form"):
             self.prompt(text)
