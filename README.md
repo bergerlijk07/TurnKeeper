@@ -67,5 +67,18 @@ python3 build.py                        # builds the .vsix
 `build.py` also writes `package.json`, so change settings and commands there.
 GitHub Actions runs these on Ubuntu, macOS and Windows for each pull request.
 
+## Releasing
+1. In `build.py`, raise `version`, then run `python3 build.py`.
+2. In `CHANGELOG.md`, rename `Unreleased` to the new version, for example `## 1.2.0`.
+3. Merge to `main`, then tag it and push the tag:
+
+```bash
+git switch main && git pull && git tag v1.2.0 && git push origin v1.2.0
+```
+
+GitHub Actions runs the tests, builds the `.vsix` and saves a **draft** GitHub release, using that
+CHANGELOG section as the notes. Check the draft under **Releases** and click **Publish release**.
+Nothing is public until you do. It does not publish to the VS Code Marketplace.
+
 ## Uninstall
 Run **TurnKeeper: Remove Hooks** first, then uninstall the extension. Otherwise the hooks stay active.
