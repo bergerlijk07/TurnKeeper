@@ -1,0 +1,105 @@
+{
+  "name": "turnkeeper",
+  "displayName": "TurnKeeper",
+  "publisher": "local",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bergerlijk07/TurnKeeper.git"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "copilot",
+    "hooks",
+    "usage",
+    "handoff"
+  ],
+  "version": "1.0.0",
+  "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "turnkeeper.install",
+        "title": "Install Hooks",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.uninstall",
+        "title": "Remove Hooks",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.showUsage",
+        "title": "Show Usage",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.openHandoff",
+        "title": "Open Latest Handoff",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.openSettings",
+        "title": "Open Settings",
+        "category": "TurnKeeper"
+      }
+    ],
+    "configuration": {
+      "title": "TurnKeeper",
+      "properties": {
+        "turnkeeper.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Run the checks."
+        },
+        "turnkeeper.warnAt": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 15,
+          "scope": "application",
+          "markdownDescription": "Turn in a chat at which to warn and write a handoff. `0` is off."
+        },
+        "turnkeeper.limit": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 25,
+          "scope": "application",
+          "markdownDescription": "Most turns allowed in one chat. `0` is no limit."
+        },
+        "turnkeeper.dailyWarn": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 50,
+          "scope": "application",
+          "markdownDescription": "Warn at this many turns in a day. `0` is off."
+        },
+        "turnkeeper.totalWarn": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 500,
+          "scope": "application",
+          "markdownDescription": "Warn at this many turns in total. `0` is off."
+        },
+        "turnkeeper.notifications": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Show macOS pop-ups for usage warnings."
+        }
+      }
+    }
+  }
+}
