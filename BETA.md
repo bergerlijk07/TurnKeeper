@@ -23,7 +23,9 @@ and writes a handoff summary so you can continue in a fresh chat.
 1. In Settings, search "TurnKeeper". Set **Warn At** to 3 and **Limit** to 5.
 2. Send six short prompts in a new chat.
 3. Expect a handoff summary after the 3rd reply, and the 6th prompt to be blocked (Copilot may only block tools).
-4. Set the values back to 15 and 25.
+4. Click **Continue in New Chat** in the pop-up. A new chat should open with the prompt filled in.
+5. Check the status bar shows your turn count, then run **TurnKeeper: Weekly Report**.
+6. Set the values back to 15 and 25.
 
 ## Remove
 1. Run **TurnKeeper: Remove Hooks** (do this first).

@@ -3,17 +3,22 @@
 
 Works from hook JSON on stdin (Claude Code and GitHub Copilot in VS Code).
 Settings (environment variables): TURN_WARN (15), TURN_LIMIT (25),
-TURN_DAILY_WARN (50), TURN_TOTAL_WARN (500), TURN_NOTIFY (1, macOS pop-ups).
+TURN_DAILY_WARN (50), TURN_TOTAL_WARN (500), TURN_NOTIFY (1, macOS pop-ups),
+TURN_TOKEN_LIMIT (0) and TURN_COST_LIMIT (0, US dollars) per chat, Claude Code only.
 Install for all projects:  python3 turn_limit.py --install
 Remove the hooks:          python3 turn_limit.py --uninstall
 Show usage counts:         python3 turn_limit.py --usage
+Show the last 7 days:      python3 turn_limit.py --report
+Suggest a turn limit:      python3 turn_limit.py --recommend
 """
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 CONFIG = Path.home() / ".turnkeeper" / "config.json"  # written by the VS Code extension
@@ -48,6 +53,266 @@ TOTAL_WARN = number("TURN_TOTAL_WARN", "totalWarn", 500)
 USAGE = Path.home() / ".turnkeeper" / "usage.json"  # shared by all projects
 
 
+def money(env, key):
+    """Like number(), for a dollar amount. 0 means off."""
+    for value in (os.environ.get(env), SETTINGS.get(key)):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            pass
+    return 0.0
+
+
+TOKEN_LIMIT = number("TURN_TOKEN_LIMIT", "tokenLimit", 0)
+COST_LIMIT = money("TURN_COST_LIMIT", "costLimit")
+SAVE_PROMPTS = SETTINGS.get("savePrompts", True) is not False
+TOPIC_NUDGE = SETTINGS.get("topicNudge", True) is not False
+PROMPT_COACH = SETTINGS.get("promptCoach", True) is not False
+SESSIONS = Path.home() / ".turnkeeper" / "sessions.json"  # numbers only, no prompt text
+
+
+@contextmanager
+def locked(path):
+    """Keep two chats from overwriting each other's counts."""
+    path.parent.mkdir(exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as lock:
+        try:
+            import fcntl  # not on Windows
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except ImportError:
+            pass
+        yield
+
+
+def save_json(path, data):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+# Secrets. Best effort: unusual formats can still get through.
+SECRETS = [re.compile(p, f) for p, f in (
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S),
+    (r"\b(sk-[A-Za-z0-9_-]{16,}|[rs]k_(live|test)_[A-Za-z0-9]{16,})", 0),
+    (r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})", 0),
+    (r"\b(AKIA|ASIA)[A-Z0-9]{16}\b", 0),
+    (r"\bAIza[A-Za-z0-9_-]{30,}", 0),
+    (r"\bxox[abprs]-[A-Za-z0-9-]{10,}", 0),
+    (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", 0),
+)]
+BEARER = re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/-]{12,}=*", re.I)
+URL_LOGIN = re.compile(r"(://[^/\s:@]+:)[^/\s@]+(@)")
+# name=value, name: value, "name is value". Plain numbers are left alone.
+ASSIGNED = re.compile(
+    r"""((?:password|passwd|passcode|pwd|secret|token|api[_-]?key|access[_-]?key)"""
+    r"""[A-Za-z0-9_]*["']?(?:\s*[:=]\s*|\s+is\s+))(?!\d+\b)(?!\[hidden\])"""
+    r"""("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;]{6,})""", re.I)
+
+
+def redact(text):
+    for pattern in SECRETS:
+        text = pattern.sub("[hidden]", text)
+    text = BEARER.sub(r"\1 [hidden]", text)
+    text = URL_LOGIN.sub(r"\1[hidden]\2", text)
+    return ASSIGNED.sub(r"\1[hidden]", text)
+
+
+# USD per million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output.
+# From platform.claude.com/docs pricing, December 2026. Standard speed, global routing.
+PRICES = {
+    "claude-fable-5-2": (8, 10, 16, .2, 40),
+    "claude-fable-5-1": (10, 12.5, 20, .25, 50),
+    "claude-fable-5": (10, 12.5, 20, 1, 50),
+    "claude-opus-5-6": (4, 5, 8, .2, 20),
+    "claude-opus-5-5": (4, 5, 8, .2, 20),
+    "claude-opus-5": (5, 6.25, 10, .5, 25),
+    "claude-opus-4-8": (5, 6.25, 10, .5, 25),
+    "claude-opus-4-7": (5, 6.25, 10, .5, 25),
+    "claude-opus-4-6": (5, 6.25, 10, .5, 25),
+    "claude-opus-4-5": (5, 6.25, 10, .5, 25),
+    "claude-sonnet-5-6": (2, 2.5, 4, .1, 10),
+    "claude-sonnet-5-5": (2, 2.5, 4, .1, 10),
+    "claude-sonnet-5": (2, 2.5, 4, .2, 10),
+    "claude-sonnet-4-6": (3, 3.75, 6, .3, 15),
+    "claude-sonnet-4-5": (3, 3.75, 6, .3, 15),
+    "claude-haiku-5-5": (.1, .125, .2, .01, .5),
+    "claude-haiku-4-5": (1, 1.25, 2, .1, 5),
+}
+HAIKU_LONG = (.5, .625, 1, .05, 2.5)  # Haiku 5.5, prompts over 100,000 tokens
+
+
+def transcript_usage(path):
+    """(tokens, dollars, some model had no price) for a Claude Code chat and its subagents."""
+    main_file = Path(path)
+    messages = {}
+    for file in [main_file, *main_file.with_suffix("").glob("subagents/*.jsonl")]:
+        try:
+            lines = file.open(errors="replace")
+        except OSError:
+            continue
+        with lines:
+            for number_, line in enumerate(lines):
+                try:
+                    entry = json.loads(line)
+                    message = entry["message"]
+                    if entry["type"] == "assistant" and message.get("usage"):
+                        # One reply spans several lines; the last has the final counts.
+                        messages[message.get("id") or (file, number_)] = message
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    pass
+    tokens, cost, unpriced = 0, 0.0, False
+    for message in messages.values():
+        use = message["usage"]
+        fresh = use.get("input_tokens") or 0
+        write = use.get("cache_creation_input_tokens") or 0
+        read = use.get("cache_read_input_tokens") or 0
+        out = use.get("output_tokens") or 0
+        hour = (use.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
+        tokens += fresh + write + read + out
+        model = re.sub(r"(-\d{8})?(\[1m\])?$", "", str(message.get("model")))
+        price = PRICES.get(model)
+        if model == "claude-haiku-5-5" and fresh + write + read > 100_000:
+            price = HAIKU_LONG
+        if price:
+            cost += (fresh * price[0] + (write - hour) * price[1] + hour * price[2]
+                     + read * price[3] + out * price[4]) / 1_000_000
+        elif fresh + write + read + out:
+            unpriced = True
+    return tokens, cost, unpriced
+
+
+def short(count):
+    if count >= 1_000_000:
+        return f"{count / 1_000_000:.1f}M"
+    return f"{count / 1000:.0f}k" if count >= 1000 else str(count)
+
+
+def budget_used(state):
+    """(highest share of a budget used, description). Share 0 when no budget is set."""
+    used = [(0.0, "")]
+    if TOKEN_LIMIT > 0:
+        used.append((state["tokens"] / TOKEN_LIMIT,
+                     f"{short(state['tokens'])} of {short(TOKEN_LIMIT)} tokens"))
+    if COST_LIMIT > 0:
+        used.append((state["cost"] / COST_LIMIT,
+                     f"about ${state['cost']:.2f} of ${COST_LIMIT:.2f}"))
+    return max(used)
+
+
+STOPWORDS = set("""the and for that this with you your are was but not can have has from what
+how why when where will would could should please just also into its it's then than them they
+there here make now one two all any some more need want like use using get add let me my our""".split())
+
+
+def words(prompt):
+    return {w for w in re.findall(r"[a-z][a-z0-9_']{2,}", prompt.lower()) if w not in STOPWORDS}
+
+
+def hashed(items):
+    return sorted(hashlib.sha256(w.encode()).hexdigest()[:10] for w in items)
+
+
+VAGUE = re.compile(
+    r"(?:(?:please|pls|can you|could you)\s+)*"
+    r"(?:(?:do|fix|change|update|redo|finish|improve|make)\s+(?:the\s+)?(?:above|that|this|it|these|those)"
+    r"(?:\s+(?:better|work|again))?"
+    r"|(?:the\s+)?same\s+(?:as\s+)?(?:before|above|thing)(?:\s+again)?)"
+    r"(?:\s+(?:please|pls))?")
+
+
+def vague(prompt):
+    text = " ".join(re.sub(r"[^a-z ]", " ", prompt.lower()).split())
+    # "do it" and "do that" usually answer the agent's question, so let them through.
+    return text not in ("do it", "do that", "do this") and bool(VAGUE.fullmatch(text))
+
+
+STUCK = re.compile(r"still (not|does|is|broken|failing|wrong)|same (error|problem|issue)|"
+                   r"(not|n't) work(ing|ed)?\b|try (that |it )?again", re.I)
+
+
+def compare(state, prompt):
+    """Return (went in circles, looks like a new topic) and remember this prompt's words."""
+    new = set(hashed(words(prompt)))
+    seen = [set(item) for item in state["words"]]
+    repeat = bool(STUCK.search(prompt)) or any(
+        len(new) >= 4 and len(new & old) / len(new | old) >= .6 for old in seen)
+    everything = set().union(*seen) if seen else set()
+    topic = len(seen) >= 3 and len(new) >= 8 and not new & everything
+    if SAVE_PROMPTS:
+        state["words"].append(sorted(new))
+    return repeat, topic
+
+
+def record(sid, root, tool, state, doc, **extra):
+    """Numbers the status bar and reports need. Never prompt text."""
+    with locked(SESSIONS):
+        sessions = read_sessions()
+        now = datetime.now().isoformat(timespec="seconds")
+        entry = sessions.get(sid, {"started": now})
+        turns = min(state["turns"], LIMIT) if LIMIT > 0 else state["turns"]
+        entry.update(project=str(root), tool=tool, turns=turns, limit=LIMIT, updated=now,
+                     tokens=state["tokens"], cost=round(state["cost"], 4),
+                     costPartial=state["unpriced"], repeats=state["repeats"],
+                     handoff=str(doc), **extra)
+        sessions[sid] = entry
+        oldest = (datetime.now() - timedelta(days=90)).isoformat()
+        save_json(SESSIONS, {k: v for k, v in sessions.items() if v.get("updated", "") >= oldest})
+
+
+def read_sessions():
+    try:
+        data = json.loads(SESSIONS.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def report():
+    since = (datetime.now() - timedelta(days=7)).isoformat()
+    chats = [(k, v) for k, v in read_sessions().items() if v.get("updated", "") >= since]
+    lines = ["# TurnKeeper: last 7 days", ""]
+    if not chats:
+        return "\n".join(lines + ["No chats recorded yet."])
+
+    def name(sid, chat):
+        return f"{Path(chat['project']).name} · {chat['updated'][:10]} · `{sid[:8]}`"
+
+    def row(items):
+        cost = sum(c.get("cost", 0) for c in items)
+        return (f"{len(items)} | {sum(c.get('turns', 0) for c in items)} | "
+                f"{short(sum(c.get('tokens', 0) for c in items))} | ${cost:.2f}")
+
+    projects = {}
+    for _, chat in chats:
+        projects.setdefault(chat["project"], []).append(chat)
+    head = ["| Chats | Turns | Tokens | Est. cost |", "|---|---|---|---|"]
+    lines += head + [f"| {row([c for _, c in chats])} |", "", "## By project", "",
+                     "| Project | " + head[0][2:], "|---" + head[1]]
+    lines += [f"| {Path(p).name} | {row(v)} |" for p, v in sorted(
+        projects.items(), key=lambda kv: -sum(c.get("tokens", 0) + c.get("turns", 0) for c in kv[1]))]
+    lines += ["", "## Chats that used the most", ""]
+    top = sorted(chats, key=lambda kv: (-kv[1].get("tokens", 0), -kv[1].get("turns", 0)))[:5]
+    lines += [f"- {name(k, c)}: {c.get('turns', 0)} turns, {short(c.get('tokens', 0))} tokens" for k, c in top]
+    lines += ["", "## Chats that may have gone in circles", ""]
+    stuck = sorted((kv for kv in chats if kv[1].get("repeats", 0) >= 2), key=lambda kv: -kv[1]["repeats"])
+    lines += [f"- {name(k, c)}: {c['repeats']} repeated or \"still not working\" prompts"
+              for k, c in stuck[:5]] or ["None spotted."]
+    lines += ["", "_Tokens and cost cover Claude Code only, and cost is an estimate from list prices._"]
+    return "\n".join(lines)
+
+
+def recommend():
+    chats = [c for c in read_sessions().values() if c.get("turns", 0) >= 2]
+    if len(chats) < 5:
+        return {"limit": None, "reason": f"Need at least 5 chats of history; there are {len(chats)}."}
+    turns = sorted(c["turns"] for c in chats)
+    hit = sum(1 for c in chats if c.get("blocked"))
+    if LIMIT > 0 and hit / len(chats) >= .3:
+        return {"limit": LIMIT + 5, "reason": f"{hit} of your {len(chats)} chats hit the limit of {LIMIT}."}
+    limit = max(5, turns[(3 * len(turns) - 1) // 4])
+    return {"limit": limit, "reason": f"3 in 4 of your last {len(chats)} chats finished within {limit} turns."}
+
+
 def read_usage():
     try:
         return json.loads(USAGE.read_text())
@@ -57,20 +322,12 @@ def read_usage():
 
 def add_usage(tool):
     """Add one turn and return (today's count, all-time count)."""
-    USAGE.parent.mkdir(exist_ok=True)
-    with open(USAGE.with_suffix(".lock"), "w") as lock:
-        try:
-            import fcntl  # not on Windows
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        except ImportError:
-            pass
+    with locked(USAGE):
         usage = read_usage()
         day = usage["days"].setdefault(f"{datetime.now():%Y-%m-%d}", {})
         day[tool] = day.get(tool, 0) + 1
         usage["total"] += 1
-        tmp = USAGE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(usage, indent=2))
-        tmp.replace(USAGE)
+        save_json(USAGE, usage)
     return sum(day.values()), usage["total"]
 
 
@@ -125,12 +382,13 @@ def write_handoff(root, doc, summary, state, sid):
         "# Session handoff",
         f"Session `{sid}` · {state['turns']} turns · {datetime.now():%Y-%m-%d %H:%M}",
         "## Summary", text or "_Not written yet by the agent._",
-        "## Prompts in this session", prompts or "_None recorded._",
+        "## Prompts in this session",
+        prompts or ("_None recorded._" if SAVE_PROMPTS else "_Prompt saving is off._"),
         "## Last agent reply", state.get("last_reply") or "_Not provided by this tool._",
         "## Uncommitted changes", "```\n" + (git(root, "status", "--short") or "none") + "\n```",
         "## Recent commits", "```\n" + (git(root, "log", "--oneline", "-5") or "none") + "\n```",
     ]
-    doc.write_text("\n\n".join(parts) + "\n")
+    doc.write_text(redact("\n\n".join(parts)) + "\n")
 
 
 # Current install path, then the one used before the rename.
@@ -198,6 +456,12 @@ def main():
     if "--usage" in sys.argv:
         show_usage()
         return 0
+    if "--report" in sys.argv:
+        print(report())
+        return 0
+    if "--recommend" in sys.argv:
+        print(json.dumps(recommend()))
+        return 0
     data = json.load(sys.stdin)
     if SETTINGS.get("enabled", True) is False:
         return 0
@@ -220,28 +484,68 @@ def main():
     try:
         state = json.loads(state_file.read_text())
     except (OSError, ValueError):
-        state = {"turns": 0, "prompts": [], "asked": False, "last_reply": ""}
+        state = {}
+    for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
+                       ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
+                       ("unpriced", False), ("nudged", False), ("coached", "")):
+        state.setdefault(key, empty)
+    if not SAVE_PROMPTS:
+        state.update(prompts=[], words=[], last_reply="")
 
-    code, out = 0, {}
+    tool = "claude" if "--claude" in sys.argv else "copilot"
+    if tool == "claude" and data.get("transcript_path"):
+        try:
+            state["tokens"], state["cost"], state["unpriced"] = transcript_usage(data["transcript_path"])
+        except OSError:
+            pass
+    share, spent = budget_used(state)
+
+    code, out, extra = 0, {}, {}
     if event == "UserPromptSubmit":
         prompt = str(data.get("prompt", ""))
         if not prompt.startswith(MARK):
-            state["turns"] += 1
-            over = 0 < LIMIT < state["turns"]
-            label = "(over limit) " if over else ""
-            state["prompts"].append(label + " ".join(prompt.split())[:300])
-            if over:
-                print(f"Turn limit of {LIMIT} reached. Start a new session and "
-                      f"attach {doc}", file=sys.stderr)
+            clean = " ".join(redact(prompt).split())[:300]
+            turns_over = 0 < LIMIT <= state["turns"]
+            mark = hashed([prompt.strip().lower()])[0]
+            if PROMPT_COACH and not turns_over and share < 1 and vague(prompt) and state["coached"] != mark:
+                state["coached"] = mark
+                print("TurnKeeper: this prompt is vague, so it was not counted. Say what to "
+                      "change and where, or send it again unchanged to use it as is.", file=sys.stderr)
+                code = 2
+            elif share >= 1:
+                extra = {"blocked": datetime.now().isoformat(), "blockReason": "budget"}
+                print(f"Chat budget reached ({spent}). Run TurnKeeper: Continue in New Chat, "
+                      f"or start a new chat and attach {doc}", file=sys.stderr)
                 code = 2
             else:
-                messages = []
-                if 0 < WARN <= state["turns"]:
-                    messages.append(f"Turn {state['turns']} of {LIMIT or 'no limit'}. Handoff file: {doc}")
-                messages.append(check_usage("claude" if "--claude" in sys.argv else "copilot"))
-                text = " ".join(m for m in messages if m)
-                if text:
-                    out = {"systemMessage": text}
+                state["turns"] += 1
+                over = 0 < LIMIT < state["turns"]
+                if SAVE_PROMPTS:
+                    state["prompts"].append(("(over limit) " if over else "") + clean)
+                if over:
+                    extra = {"blocked": datetime.now().isoformat(), "blockReason": "turns"}
+                    print(f"Turn limit of {LIMIT} reached. Run TurnKeeper: Continue in New Chat, "
+                          f"or start a new chat and attach {doc}", file=sys.stderr)
+                    code = 2
+                else:
+                    extra = {"blocked": None}
+                    repeat, topic = compare(state, redact(prompt))
+                    state["repeats"] += repeat
+                    messages = []
+                    if state["turns"] == LIMIT:
+                        messages.append(f"Last turn: the next prompt will be blocked. Handoff file: {doc}")
+                    elif 0 < WARN <= state["turns"]:
+                        messages.append(f"Turn {state['turns']} of {LIMIT or 'no limit'}. Handoff file: {doc}")
+                    if share >= .8:
+                        messages.append(f"Budget: {spent}.")
+                    if topic and TOPIC_NUDGE and not state["nudged"]:
+                        state["nudged"] = True
+                        extra["nudge"] = datetime.now().isoformat()
+                        messages.append("This looks like a new topic. A fresh chat would cost less.")
+                    messages.append(check_usage(tool))
+                    text = " ".join(m for m in messages if m)
+                    if text:
+                        out = {"systemMessage": text}
     elif event == "PreToolUse":
         if 0 < LIMIT < state["turns"]:
             reason = f"Turn limit of {LIMIT} reached. Tell the user to start a new session."
@@ -250,18 +554,30 @@ def main():
                                           "permissionDecision": "deny",
                                           "permissionDecisionReason": reason}}
     elif event == "Stop":
-        state["last_reply"] = str(data.get("last_assistant_message") or "")[:3000]
-        if 0 < WARN <= state["turns"] and not state["asked"] and not data.get("stop_hook_active"):
+        if SAVE_PROMPTS:
+            state["last_reply"] = redact(str(data.get("last_assistant_message") or ""))[:3000]
+        ask_at = min((n for n in (WARN, LIMIT) if n > 0), default=0)
+        due = 0 < ask_at <= state["turns"] or share >= .8
+        if due and not state["asked"] and not data.get("stop_hook_active"):
             state["asked"] = True
             reason = (f"{MARK} This session is at turn {state['turns']} of {LIMIT or 'no limit'}. "
                       f"Write a handoff summary to {summary} with these headings: Goal, "
                       "Done, Decisions and why, Open problems, Next steps, Key files. "
+                      "Do not include passwords, keys or tokens. "
                       "Then tell the user to start a new session soon.")
             out = {"decision": "block", "reason": reason}
 
-    state_file.write_text(json.dumps(state))
-    if 0 < WARN <= state["turns"] or event == "PreCompact":
-        write_handoff(root, doc, summary, state, sid)
+    if summary.exists():  # the agent wrote it, so it may quote a secret
+        text = summary.read_text(errors="replace")
+        if redact(text) != text:
+            summary.write_text(redact(text))
+    save_json(state_file, state)
+    write_handoff(root, doc, summary, state, sid)
+    if state["turns"] or extra:
+        try:
+            record(sid, root, tool, state, doc, **extra)
+        except OSError as exc:
+            print(f"TurnKeeper could not save chat totals: {exc}", file=sys.stderr)
     if out:
         print(json.dumps(out))
     return code

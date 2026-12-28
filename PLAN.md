@@ -15,10 +15,10 @@ Exit: every item behaves as the README says, or the README is changed to match.
 
 ## Phase 2: Harden (Claude)
 - [ ] Do not create `.handoffs/` in a project until a handoff is needed.
-- [ ] Setting to turn off saving prompt text.
+- [x] Setting to turn off saving prompt text.
 - [ ] Clear message when `python3` is missing.
 - [ ] Remove hooks automatically on extension uninstall.
-- [ ] Commit the tests and run them on macOS and Linux in GitHub Actions.
+- [ ] Run the tests on macOS and Linux in GitHub Actions.
 - [ ] Declare supported platforms. Windows stays out of 1.0.
 Exit: tests pass on both systems.
 

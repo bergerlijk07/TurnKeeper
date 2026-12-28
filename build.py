@@ -11,12 +11,16 @@ number = lambda default, text: {"type": "integer", "minimum": 0, "default": defa
                                 "scope": "application", "markdownDescription": text}
 boolean = lambda text: {"type": "boolean", "default": True, "scope": "application",
                         "markdownDescription": text}
+amount = {"type": "number", "minimum": 0, "default": 0, "scope": "application",
+          "markdownDescription": "Most estimated US dollars one Claude Code chat may use. `0` is off."}
 commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage": "Show Usage",
-            "openHandoff": "Open Latest Handoff", "openSettings": "Open Settings"}
+            "openHandoff": "Open Latest Handoff", "continueChat": "Continue in New Chat",
+            "weeklyReport": "Weekly Report", "recommendLimit": "Suggest a Turn Limit",
+            "openSettings": "Open Settings"}
 package = {
     "name": "turnkeeper", "displayName": "TurnKeeper", "publisher": publisher,
     "repository": {"type": "git", "url": "https://github.com/bergerlijk07/TurnKeeper.git"},
-    "categories": ["Other"], "keywords": ["claude", "copilot", "hooks", "usage", "handoff"], "version": "1.0.1",
+    "categories": ["Other"], "keywords": ["claude", "copilot", "hooks", "usage", "handoff"], "version": "1.1.0",
     "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
     "activationEvents": ["onStartupFinished"], "extensionKind": ["workspace"],
@@ -31,6 +35,11 @@ package = {
             "turnkeeper.dailyWarn": number(50, "Warn at this many turns in a day. `0` is off."),
             "turnkeeper.totalWarn": number(500, "Warn at this many turns in total. `0` is off."),
             "turnkeeper.notifications": boolean("Show macOS pop-ups for usage warnings."),
+            "turnkeeper.tokenLimit": number(0, "Most tokens one Claude Code chat may use, counting cached input. `0` is off."),
+            "turnkeeper.costLimit": amount,
+            "turnkeeper.savePrompts": boolean("Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."),
+            "turnkeeper.topicNudge": boolean("Suggest a new chat when a prompt looks unrelated to the chat so far."),
+            "turnkeeper.promptCoach": boolean("Stop a vague prompt such as 'do the above' once, without counting it."),
         }},
     },
 }

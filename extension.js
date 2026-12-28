@@ -8,8 +8,10 @@ const HOME_DIR = path.join(os.homedir(), '.turnkeeper');
 const SCRIPT = path.join(HOME_DIR, 'turn_limit.py');
 const CONFIG = path.join(HOME_DIR, 'config.json');
 const USAGE = path.join(HOME_DIR, 'usage.json');
+const SESSIONS = path.join(HOME_DIR, 'sessions.json');
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
-const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications'];
+const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications',
+  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach'];
 
 const settings = () => vscode.workspace.getConfiguration('turnkeeper');
 const installed = () => fs.existsSync(COPILOT) && fs.existsSync(SCRIPT);
@@ -21,6 +23,41 @@ const today = () => {
   const two = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 };
+
+const real = (file) => {
+  try { return fs.realpathSync(file); } catch { return file; }
+};
+const inside = (child, parent) => child === parent || child.startsWith(parent + path.sep);
+
+// The most recently active chat in the folders open in this window.
+function latestChat() {
+  const folders = (vscode.workspace.workspaceFolders || []).map((f) => real(f.uri.fsPath));
+  return Object.entries(readJson(SESSIONS, {}))
+    .map(([id, chat]) => ({ id, ...chat }))
+    .filter((chat) => folders.some((f) => inside(real(chat.project), f) || inside(f, real(chat.project))))
+    .sort((a, b) => b.updated.localeCompare(a.updated))[0];
+}
+
+const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
+
+// Open a new chat with the handoff filled in, ready for the user to send.
+async function openChat(tool, prompt) {
+  try {
+    if (tool === 'copilot') {
+      await vscode.commands.executeCommand('workbench.action.chat.newChat');
+      if (prompt) {
+        await vscode.commands.executeCommand('workbench.action.chat.open', { query: prompt, isPartialQuery: true });
+      }
+    } else {
+      await vscode.commands.executeCommand('claude-vscode.editor.open', undefined, prompt || undefined);
+    }
+  } catch {
+    if (prompt) await vscode.env.clipboard.writeText(prompt);
+    vscode.window.showWarningMessage(prompt
+      ? 'TurnKeeper could not open a new chat. The prompt is on your clipboard: paste it into a new chat.'
+      : 'TurnKeeper could not open a new chat. Start one yourself.');
+  }
+}
 
 function saveConfig() {
   const values = {};
@@ -47,9 +84,16 @@ function activate(context) {
     const count = Object.values(usage.days[today()] || {}).reduce((a, b) => a + b, 0);
     const daily = settings().get('dailyWarn');
     const on = installed() && settings().get('enabled');
-    status.text = on ? `$(comment-discussion) ${count} turns today` : '$(circle-slash) TurnKeeper off';
-    status.tooltip = `${usage.total} turns in total. Click for details.`;
-    status.backgroundColor = on && daily > 0 && count >= daily
+    let chat = latestChat();
+    if (chat && Date.now() - new Date(chat.updated) > 12 * 3600 * 1000) chat = undefined;
+    const limit = settings().get('limit');
+    const meter = chat ? `Turn ${chat.turns}${limit > 0 ? ` of ${limit}` : ''} · ` : '';
+    status.text = on ? `$(comment-discussion) ${meter}${count} today` : '$(circle-slash) TurnKeeper off';
+    const spent = chat && chat.tokens
+      ? `This chat: ${short(chat.tokens)} tokens, about $${chat.cost.toFixed(2)}${chat.costPartial ? ' or more' : ''}. ` : '';
+    status.tooltip = `${spent}${count} turns today, ${usage.total} in total. Click for details.`;
+    const last = chat && ((limit > 0 && chat.turns >= limit) || chat.blocked);
+    status.backgroundColor = on && (last || (daily > 0 && count >= daily))
       ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
     status.show();
   };
@@ -77,8 +121,57 @@ function activate(context) {
     }
   };
 
+  const continueChat = async (chat = latestChat()) => {
+    if (!chat || !fs.existsSync(chat.handoff)) {
+      return vscode.window.showInformationMessage('No handoff for this project yet. Send a prompt in a chat first.');
+    }
+    return openChat(chat.tool, `Read the handoff file at "${chat.handoff}" and continue from where it left off.`);
+  };
+
+  // Offer a new chat when the hook has just blocked a prompt or spotted a new topic.
+  const seen = new Set();
+  const offer = async (quiet) => {
+    const chat = latestChat();
+    if (!chat) return;
+    for (const kind of ['blocked', 'nudge']) {
+      const key = `${chat.id} ${kind} ${chat[kind]}`;
+      if (!chat[kind] || seen.has(key)) continue;
+      seen.add(key);
+      if (quiet) continue;
+      if (kind === 'blocked') {
+        const why = chat.blockReason === 'budget' ? 'Chat budget reached.' : 'Turn limit reached.';
+        const choice = await vscode.window.showWarningMessage(`TurnKeeper: ${why}`, 'Continue in New Chat');
+        if (choice) await continueChat(chat);
+      } else {
+        const choice = await vscode.window.showInformationMessage(
+          'TurnKeeper: this looks like a new topic. A fresh chat would cost less.', 'Open New Chat');
+        if (choice) await openChat(chat.tool, '');
+      }
+    }
+  };
+
   const commands = {
     install,
+    continueChat: () => continueChat(),
+    weeklyReport: async () => {
+      const text = await run('--report');
+      if (text === undefined) return;
+      const doc = await vscode.workspace.openTextDocument({ content: text, language: 'markdown' });
+      await vscode.window.showTextDocument(doc);
+    },
+    recommendLimit: async () => {
+      const text = await run('--recommend');
+      if (text === undefined) return;
+      const { limit, reason } = JSON.parse(text);
+      if (!limit || limit === settings().get('limit')) {
+        const keep = limit ? ` Your limit of ${limit} fits.` : '';
+        return vscode.window.showInformationMessage(`TurnKeeper: ${reason}${keep}`);
+      }
+      const apply = `Set Limit to ${limit}`;
+      if (await vscode.window.showInformationMessage(`TurnKeeper: ${reason}`, apply) === apply) {
+        await settings().update('limit', limit, vscode.ConfigurationTarget.Global);
+      }
+    },
     uninstall: async () => {
       await setAuto(false); // otherwise the next start would put them back
       if (await run('--uninstall') !== undefined) {
@@ -110,8 +203,11 @@ function activate(context) {
     if (event.affectsConfiguration('turnkeeper')) { saveConfig(); refresh(); }
   }));
   fs.watchFile(USAGE, { interval: 3000 }, refresh);
+  offer(true); // do not repeat old notices after a restart
+  const changed = () => { refresh(); offer(false); };
+  fs.watchFile(SESSIONS, { interval: 1000 }, changed);
   const timer = setInterval(refresh, 60000); // rolls the count over at midnight
-  context.subscriptions.push({ dispose: () => { fs.unwatchFile(USAGE, refresh); clearInterval(timer); } });
+  context.subscriptions.push({ dispose: () => { fs.unwatchFile(USAGE, refresh); fs.unwatchFile(SESSIONS, changed); clearInterval(timer); } });
   refresh();
 
   if (installed()) {

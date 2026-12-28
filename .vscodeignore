@@ -1,4 +1,5 @@
 build.py
+tests/**
 *.vsix
 PLAN.md
 .github/**

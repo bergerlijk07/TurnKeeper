@@ -16,7 +16,7 @@
     "usage",
     "handoff"
   ],
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
   "engines": {
     "vscode": "^1.80.0"
@@ -48,6 +48,21 @@
       {
         "command": "turnkeeper.openHandoff",
         "title": "Open Latest Handoff",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.continueChat",
+        "title": "Continue in New Chat",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.weeklyReport",
+        "title": "Weekly Report",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.recommendLimit",
+        "title": "Suggest a Turn Limit",
         "category": "TurnKeeper"
       },
       {
@@ -104,6 +119,38 @@
           "default": true,
           "scope": "application",
           "markdownDescription": "Show macOS pop-ups for usage warnings."
+        },
+        "turnkeeper.tokenLimit": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "scope": "application",
+          "markdownDescription": "Most tokens one Claude Code chat may use, counting cached input. `0` is off."
+        },
+        "turnkeeper.costLimit": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "scope": "application",
+          "markdownDescription": "Most estimated US dollars one Claude Code chat may use. `0` is off."
+        },
+        "turnkeeper.savePrompts": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."
+        },
+        "turnkeeper.topicNudge": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Suggest a new chat when a prompt looks unrelated to the chat so far."
+        },
+        "turnkeeper.promptCoach": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Stop a vague prompt such as 'do the above' once, without counting it."
         }
       }
     }
