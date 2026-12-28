@@ -3,6 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { render } = require('./dashboard');
 
 const HOME_DIR = path.join(os.homedir(), '.turnkeeper');
 const SCRIPT = path.join(HOME_DIR, 'turn_limit.py');
@@ -59,9 +60,11 @@ async function openChat(tool, prompt) {
   }
 }
 
-function saveConfig() {
+function saveConfig(extensionId) {
   const values = {};
   for (const key of KEYS) values[key] = settings().get(key);
+  // The scheme differs between VS Code, Insiders and forks, so the hook cannot guess it.
+  values.continueLink = `${vscode.env.uriScheme}://${extensionId}/continue`;
   fs.mkdirSync(HOME_DIR, { recursive: true });
   fs.writeFileSync(CONFIG, JSON.stringify(values, null, 2));
 }
@@ -77,7 +80,15 @@ function runScript(context, flag) {
 function activate(context) {
   const output = vscode.window.createOutputChannel('TurnKeeper');
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 50);
-  status.command = 'turnkeeper.showUsage';
+  status.command = 'turnkeeper.dashboard';
+
+  let panel;
+  const drawDashboard = () => {
+    if (!panel) return;
+    const limits = Object.fromEntries(KEYS.map((key) => [key, settings().get(key)]));
+    const html = render(readJson(USAGE, { total: 0, days: {} }), readJson(SESSIONS, {}), limits);
+    if (panel.webview.html !== html) panel.webview.html = html;
+  };
 
   const refresh = () => {
     const usage = readJson(USAGE, { total: 0, days: {} });
@@ -87,15 +98,29 @@ function activate(context) {
     let chat = latestChat();
     if (chat && Date.now() - new Date(chat.updated) > 12 * 3600 * 1000) chat = undefined;
     const limit = settings().get('limit');
-    const meter = chat ? `Turn ${chat.turns}${limit > 0 ? ` of ${limit}` : ''} · ` : '';
+    const meter = chat
+      ? `Turn ${chat.turns}${limit > 0 ? ` of ${limit}` : ''} · `
+      : `Limit: ${limit > 0 ? limit : 'off'} · `;
     status.text = on ? `$(comment-discussion) ${meter}${count} today` : '$(circle-slash) TurnKeeper off';
     const spent = chat && chat.tokens
       ? `This chat: ${short(chat.tokens)} tokens, about $${chat.cost.toFixed(2)}${chat.costPartial ? ' or more' : ''}. ` : '';
-    status.tooltip = `${spent}${count} turns today, ${usage.total} in total. Click for details.`;
+    const at = (value, text = value) => (value > 0 ? text : 'off');
+    const warnAt = settings().get('warnAt');
+    const tokens = settings().get('tokenLimit');
+    const cost = settings().get('costLimit');
+    status.tooltip = [
+      `${spent}${count} turns today, ${usage.total} in total.`,
+      `Turn limit: ${at(limit)} (warn at ${at(warnAt)})`,
+      `Chat token limit: ${at(tokens, short(tokens))}`,
+      `Chat cost limit: ${at(cost, `$${cost}`)}`,
+      `Daily warning: ${at(daily)}`,
+      'Click to open the dashboard.',
+    ].join('\n');
     const last = chat && ((limit > 0 && chat.turns >= limit) || chat.blocked);
     status.backgroundColor = on && (last || (daily > 0 && count >= daily))
       ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
     status.show();
+    drawDashboard();
   };
 
   const run = async (flag) => {
@@ -115,7 +140,7 @@ function activate(context) {
 
   const install = async () => {
     await setAuto(true);
-    saveConfig();
+    saveConfig(context.extension.id);
     if (await run('--install') !== undefined) {
       vscode.window.showInformationMessage('TurnKeeper hooks installed. Start a new chat to use them.');
     }
@@ -127,6 +152,17 @@ function activate(context) {
     }
     return openChat(chat.tool, `Read the handoff file at "${chat.handoff}" and continue from where it left off.`);
   };
+
+  // The link in a blocked message. Any web page can open it, so it only takes a
+  // chat ID that is already on record, and the prompt is filled in but not sent.
+  context.subscriptions.push(vscode.window.registerUriHandler({
+    handleUri(uri) {
+      if (uri.path !== '/continue') return undefined;
+      const id = new URLSearchParams(uri.query).get('session');
+      const chats = readJson(SESSIONS, {});
+      return continueChat(Object.prototype.hasOwnProperty.call(chats, id) ? chats[id] : undefined);
+    },
+  }));
 
   // Offer a new chat when the hook has just blocked a prompt or spotted a new topic.
   const seen = new Set();
@@ -153,6 +189,13 @@ function activate(context) {
   const commands = {
     install,
     continueChat: () => continueChat(),
+    dashboard: () => {
+      if (panel) return panel.reveal();
+      panel = vscode.window.createWebviewPanel('turnkeeper.dashboard', 'TurnKeeper Dashboard',
+        vscode.ViewColumn.Active, {});
+      panel.onDidDispose(() => { panel = undefined; });
+      return drawDashboard();
+    },
     weeklyReport: async () => {
       const text = await run('--report');
       if (text === undefined) return;
@@ -198,9 +241,9 @@ function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand(`turnkeeper.${name}`, handler));
   }
 
-  saveConfig();
+  saveConfig(context.extension.id);
   context.subscriptions.push(output, status, vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('turnkeeper')) { saveConfig(); refresh(); }
+    if (event.affectsConfiguration('turnkeeper')) { saveConfig(context.extension.id); refresh(); }
   }));
   fs.watchFile(USAGE, { interval: 3000 }, refresh);
   offer(true); // do not repeat old notices after a restart

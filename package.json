@@ -23,7 +23,8 @@
   },
   "main": "./extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onUri"
   ],
   "extensionKind": [
     "workspace"
@@ -43,6 +44,11 @@
       {
         "command": "turnkeeper.showUsage",
         "title": "Show Usage",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.dashboard",
+        "title": "Dashboard",
         "category": "TurnKeeper"
       },
       {

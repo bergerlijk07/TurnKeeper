@@ -20,6 +20,7 @@ import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 CONFIG = Path.home() / ".turnkeeper" / "config.json"  # written by the VS Code extension
 
@@ -68,6 +69,15 @@ COST_LIMIT = money("TURN_COST_LIMIT", "costLimit")
 SAVE_PROMPTS = SETTINGS.get("savePrompts", True) is not False
 TOPIC_NUDGE = SETTINGS.get("topicNudge", True) is not False
 PROMPT_COACH = SETTINGS.get("promptCoach", True) is not False
+CONTINUE_LINK = SETTINGS.get("continueLink")  # opens the extension, which starts the new chat
+
+
+def next_step(sid, doc):
+    """What a blocked user can do. The link needs the VS Code extension."""
+    manual = f"start a new chat and attach {doc}"
+    if not CONTINUE_LINK:
+        return f"Run TurnKeeper: Continue in New Chat, or {manual}"
+    return f"Continue in New Chat: {CONTINUE_LINK}?session={quote(sid)}\nOr {manual}"
 SESSIONS = Path.home() / ".turnkeeper" / "sessions.json"  # numbers only, no prompt text
 
 
@@ -514,8 +524,7 @@ def main():
                 code = 2
             elif share >= 1:
                 extra = {"blocked": datetime.now().isoformat(), "blockReason": "budget"}
-                print(f"Chat budget reached ({spent}). Run TurnKeeper: Continue in New Chat, "
-                      f"or start a new chat and attach {doc}", file=sys.stderr)
+                print(f"Chat budget reached ({spent}). {next_step(sid, doc)}", file=sys.stderr)
                 code = 2
             else:
                 state["turns"] += 1
@@ -524,8 +533,7 @@ def main():
                     state["prompts"].append(("(over limit) " if over else "") + clean)
                 if over:
                     extra = {"blocked": datetime.now().isoformat(), "blockReason": "turns"}
-                    print(f"Turn limit of {LIMIT} reached. Run TurnKeeper: Continue in New Chat, "
-                          f"or start a new chat and attach {doc}", file=sys.stderr)
+                    print(f"Turn limit of {LIMIT} reached. {next_step(sid, doc)}", file=sys.stderr)
                     code = 2
                 else:
                     extra = {"blocked": None}
