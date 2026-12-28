@@ -11,7 +11,7 @@ Remove the hooks:          python3 turn_limit.py --uninstall
 Show usage counts:         python3 turn_limit.py --usage
 Show the last 7 days:      python3 turn_limit.py --report
 Suggest a turn limit:      python3 turn_limit.py --recommend
-Import past Claude chats:  python3 turn_limit.py --import
+Import past chats:         python3 turn_limit.py --import
 """
 import hashlib
 import json
@@ -23,7 +23,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlparse
 
 CONFIG = Path.home() / ".turnkeeper" / "config.json"  # written by the VS Code extension
 
@@ -440,6 +440,69 @@ def past_chat(path):
     return project, turns
 
 
+def code_folders():
+    """VS Code's user data folders, stable and Insiders."""
+    home = Path.home()
+    if sys.platform == "darwin":
+        base = home / "Library" / "Application Support"
+    elif os.name == "nt":
+        base = Path(os.environ.get("APPDATA") or home / "AppData" / "Roaming")
+    else:
+        base = home / ".config"
+    return [base / name / "User" for name in ("Code", "Code - Insiders")]
+
+
+def copilot_chats():
+    """Chat files VS Code keeps, both the .json and the newer .jsonl format."""
+    for user in code_folders():
+        for pattern in ("workspaceStorage/*/chatSessions/*.json*",
+                        "globalStorage/emptyWindowChatSessions/*.json*",
+                        "profiles/*/globalStorage/emptyWindowChatSessions/*.json*"):
+            yield from user.glob(pattern)
+
+
+def workspace_of(path):
+    """The folder a chat belongs to, or "No folder" for a window without one."""
+    try:
+        data = json.loads((path.parent.parent / "workspace.json").read_text(encoding="utf-8"))
+        uri = data.get("folder") or data["workspace"]
+        return unquote(urlparse(uri).path).removesuffix(".code-workspace")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "No folder"
+
+
+def past_copilot_chat(path):
+    """(project, turn times) from a VS Code chat file. No prompt text is kept.
+
+    A .jsonl file is a log: the first line is the whole chat, later lines change parts of it.
+    """
+    requests = []
+    with path.open(encoding="utf-8", errors="replace") as file:
+        for text in file if path.suffix == ".jsonl" else [file.read()]:
+            try:
+                entry = json.loads(text)
+                if path.suffix == ".json":
+                    requests = list(entry.get("requests") or [])
+                elif entry["kind"] == 0:
+                    requests = list(entry["v"].get("requests") or [])
+                elif entry.get("k") == ["requests"]:
+                    if entry["kind"] == 2:  # append, after cutting back to "i" if given
+                        del requests[entry.get("i", len(requests)):]
+                        requests += entry.get("v") or []
+                    elif entry["kind"] == 1:
+                        requests = list(entry["v"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                pass
+    turns = []
+    for request in requests:
+        try:
+            if not request["message"]["text"].startswith(MARK) and request["timestamp"] > 0:
+                turns.append(request["timestamp"] / 1000)  # milliseconds
+        except (KeyError, TypeError, AttributeError):
+            pass
+    return workspace_of(path), turns
+
+
 def import_history():
     """Fill the graphs from chats made before TurnKeeper recorded them. Safe to run again.
 
@@ -461,8 +524,21 @@ def import_history():
             tokens, cost, unpriced, detail = transcript_usage(path)
         except OSError:
             continue
-        found[sid] = (project, turns, {"tokens": tokens, "cost": round(cost, 4),
-                                       "costPartial": unpriced, "detail": detail})
+        found[sid] = ("claude", project, turns, {"tokens": tokens, "cost": round(cost, 4),
+                                                 "costPartial": unpriced, "detail": detail})
+    for path in copilot_chats():
+        sid = re.sub(r"[^A-Za-z0-9_-]", "", path.stem)
+        if sid in known:
+            continue
+        try:
+            if path.stat().st_mtime < oldest:
+                continue
+            project, turns = past_copilot_chat(path)
+        except OSError:
+            continue
+        if turns and max(turns) >= oldest:
+            found[sid] = ("copilot", project, turns,
+                          {"tokens": 0, "cost": 0, "costPartial": False, "detail": {}})
 
     def stamp(seconds):
         return datetime.fromtimestamp(seconds).isoformat(timespec="seconds")
@@ -470,21 +546,22 @@ def import_history():
     new = []
     with locked(SESSIONS):
         sessions = read_sessions()
-        for sid, (project, turns, totals) in found.items():
+        for sid, (tool, project, turns, totals) in found.items():
             if sid in sessions:  # recorded live: add only what was measured
-                sessions[sid].update(totals)
+                if tool == "claude":
+                    sessions[sid].update(totals)
                 continue
             sessions[sid] = {"started": stamp(min(turns)), "updated": stamp(max(turns)),
-                             "project": project, "tool": "claude", "turns": len(turns),
+                             "project": project, "tool": tool, "turns": len(turns),
                              "limit": LIMIT, "repeats": 0, "handoff": "", "imported": True, **totals}
-            new.append(turns)
+            new.append((tool, turns))
         save_json(SESSIONS, sessions)
     with locked(USAGE):
         usage = read_usage()
-        for turns in new:
+        for tool, turns in new:
             for seconds in turns:
                 day = usage.setdefault("imported", {}).setdefault(stamp(seconds)[:10], {})
-                day["claude"] = day.get("claude", 0) + 1
+                day[tool] = day.get(tool, 0) + 1
         save_json(USAGE, usage)
     return len(found)
 
@@ -635,7 +712,7 @@ def main():
         setup("--install" in sys.argv)
         return 0
     if "--import" in sys.argv:
-        print(f"Imported {import_history()} past Claude Code chats.")
+        print(f"Imported {import_history()} past chats.")
         return 0
     if "--usage" in sys.argv:
         show_usage()

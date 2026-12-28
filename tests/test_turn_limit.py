@@ -194,6 +194,39 @@ class Hook(unittest.TestCase):
         self.assertEqual((self.chat("old")["turns"], self.chat("old")["tokens"]), (1, 100))
         self.assertNotIn("secret", (self.home / ".turnkeeper" / "sessions.json").read_text())
 
+    def test_imports_past_copilot_chats_once(self):
+        base = {"darwin": "Library/Application Support", "win32": "AppData/Roaming"}
+        user = self.home / base.get(sys.platform, ".config") / "Code" / "User"
+        workspace = user / "workspaceStorage" / "abc"
+        empty = user / "globalStorage" / "emptyWindowChatSessions"
+        (workspace / "chatSessions").mkdir(parents=True)
+        empty.mkdir(parents=True)
+        (workspace / "workspace.json").write_text(json.dumps({"folder": "file:///x/my%20demo"}))
+        now = int(datetime.now().timestamp() * 1000)
+
+        def request(text, stamp=now):
+            return {"timestamp": stamp, "message": {"text": text}}
+
+        (workspace / "chatSessions" / "new.jsonl").write_text("\n".join(json.dumps(line) for line in [
+            {"kind": 0, "v": {"requests": [request("secret plan")]}},
+            {"kind": 2, "k": ["requests"], "v": [request("undone")]},
+            {"kind": 2, "k": ["requests"], "i": 1, "v": [request("redone"), request("[turn-limit] x")]},
+            {"kind": 1, "k": ["requests", 0, "result"], "v": {}}]) + "\nnot json\n")
+        (empty / "older.json").write_text(json.dumps({"requests": [request("hello")]}))
+        (empty / "blank.json").write_text(json.dumps({"requests": []}))
+        (empty / "stale.json").write_text(json.dumps({"requests": [request("hi", 1000)]}))
+        for _ in range(2):
+            self.assertEqual(self.run_script("--import").returncode, 0)
+        usage = json.loads((self.home / ".turnkeeper" / "usage.json").read_text())
+        self.assertEqual([day["copilot"] for day in usage["imported"].values()], [3])
+        self.assertEqual((usage["total"], usage["days"]), (0, {}))
+        self.assertEqual((self.chat("new")["turns"], self.chat("new")["tool"],
+                          self.chat("new")["project"]), (2, "copilot", "/x/my demo"))
+        self.assertEqual(self.chat("older")["project"], "No folder")
+        saved = (self.home / ".turnkeeper" / "sessions.json").read_text()
+        for absent in ("secret", "blank", "stale"):
+            self.assertNotIn(absent, saved)
+
     def test_new_topic_nudge(self):
         for text in ("build the login form", "validate the login form", "test the login form"):
             self.prompt(text)

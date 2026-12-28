@@ -11,9 +11,9 @@ An independent project, not affiliated with Anthropic, GitHub or Microsoft.
 - Coaching (on the dashboard): where tokens went, such as long history, cache rebuilds or repeated prompts, and what to do about it. Token findings are Claude Code only.
 - Dashboard graphs: 13-week activity, cost and tokens per day, cost by token type and model, context
   per reply, most used tools and this week against last week. Token and cost graphs are Claude Code only.
-- On startup, imports Claude Code chats from the last 90 days that are still on your computer, so the
+- On startup, imports Claude Code and VS Code Copilot chats from the last 90 days that are still on your computer, so the
   graphs include past use. Only numbers, model, tool and folder names are kept. Imported turns do not
-  trigger warnings. Copilot history is not imported.
+  trigger warnings. Imported Copilot chats have turn counts only.
 - Warns once when a chat's context reaches 150,000 tokens (Claude Code only).
 - After a long break, stops a prompt once if the cache has expired and the context is large
   (Claude Code only). Send it again to go ahead.
