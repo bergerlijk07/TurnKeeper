@@ -14,8 +14,10 @@ macOS or Linux, `python3`, and the Claude Code and/or GitHub Copilot extension. 
 Windows is not supported.
 
 ## Getting started
-1. Run **TurnKeeper: Install Hooks** from the Command Palette.
+1. Install the extension. It adds its hooks automatically and tells you.
 2. Start a new chat.
+
+To stop this, run **TurnKeeper: Remove Hooks**, which also turns off **Auto Install Hooks**.
 
 ## Settings
 Search "TurnKeeper" in Settings. Defaults: warn at turn 15, limit 25, daily warning 50,

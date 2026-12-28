@@ -1,0 +1,34 @@
+# Try TurnKeeper (beta)
+
+TurnKeeper limits the turns in a Claude Code or GitHub Copilot chat, warns about heavy use,
+and writes a handoff summary so you can continue in a fresh chat.
+
+## You need
+- macOS or Linux (not Windows)
+- VS Code with Claude Code and/or GitHub Copilot
+- `python3` (check with `python3 --version`)
+
+## Before you install
+- TurnKeeper adds hooks to your Claude Code and Copilot user settings as soon as it starts.
+  They also apply to Claude Code outside VS Code.
+- It saves the start of each prompt in a `.handoffs/` folder inside your project.
+
+## Install
+1. Download the `.vsix` file from the [latest release](https://github.com/bergerlijk07/TurnKeeper/releases/latest).
+2. In VS Code open **Extensions**, click **...**, choose **Install from VSIX...** and pick the file.
+3. Run **Developer: Reload Window** from the Command Palette (Cmd+Shift+P or Ctrl+Shift+P).
+4. Start a new chat.
+
+## Try it (5 minutes)
+1. In Settings, search "TurnKeeper". Set **Warn At** to 3 and **Limit** to 5.
+2. Send six short prompts in a new chat.
+3. Expect a handoff summary after the 3rd reply, and the 6th prompt to be blocked (Copilot may only block tools).
+4. Set the values back to 15 and 25.
+
+## Remove
+1. Run **TurnKeeper: Remove Hooks** (do this first).
+2. Uninstall the extension.
+
+## Send feedback
+[Open an issue](https://github.com/bergerlijk07/TurnKeeper/issues/new?template=feedback.md) (needs a GitHub account).
+Issues are public: do not paste prompts, handoff files, code or keys that are private.

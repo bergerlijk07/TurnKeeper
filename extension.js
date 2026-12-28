@@ -67,7 +67,10 @@ function activate(context) {
     }
   };
 
+  const setAuto = (on) => settings().update('autoInstallHooks', on, vscode.ConfigurationTarget.Global);
+
   const install = async () => {
+    await setAuto(true);
     saveConfig();
     if (await run('--install') !== undefined) {
       vscode.window.showInformationMessage('TurnKeeper hooks installed. Start a new chat to use them.');
@@ -77,6 +80,7 @@ function activate(context) {
   const commands = {
     install,
     uninstall: async () => {
+      await setAuto(false); // otherwise the next start would put them back
       if (await run('--uninstall') !== undefined) {
         vscode.window.showInformationMessage('TurnKeeper hooks removed.');
       }
@@ -114,10 +118,14 @@ function activate(context) {
     // Keep the installed script in step with the extension version.
     const bundled = fs.readFileSync(path.join(context.extensionPath, 'turn_limit.py'), 'utf8');
     if (fs.readFileSync(SCRIPT, 'utf8') !== bundled) run('--install');
-  } else {
-    vscode.window.showInformationMessage(
-      'TurnKeeper: install hooks for Claude Code and Copilot? This edits your user-level hook settings.',
-      'Install').then((choice) => { if (choice === 'Install') install(); });
+  } else if (settings().get('autoInstallHooks')) {
+    run('--install').then(async (result) => {
+      if (result === undefined) return;
+      const choice = await vscode.window.showInformationMessage(
+        'TurnKeeper added its hooks to your Claude Code and Copilot user settings. Start a new chat to use them.',
+        'Remove Hooks');
+      if (choice === 'Remove Hooks') vscode.commands.executeCommand('turnkeeper.uninstall');
+    });
   }
 }
 

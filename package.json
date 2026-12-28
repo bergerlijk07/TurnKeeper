@@ -16,7 +16,7 @@
     "usage",
     "handoff"
   ],
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
   "engines": {
     "vscode": "^1.80.0"
@@ -64,6 +64,12 @@
           "default": true,
           "scope": "application",
           "markdownDescription": "Run the checks."
+        },
+        "turnkeeper.autoInstallHooks": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings."
         },
         "turnkeeper.warnAt": {
           "type": "integer",

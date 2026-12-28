@@ -16,7 +16,7 @@ commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage"
 package = {
     "name": "turnkeeper", "displayName": "TurnKeeper", "publisher": publisher,
     "repository": {"type": "git", "url": "https://github.com/bergerlijk07/TurnKeeper.git"},
-    "categories": ["Other"], "keywords": ["claude", "copilot", "hooks", "usage", "handoff"], "version": "1.0.0",
+    "categories": ["Other"], "keywords": ["claude", "copilot", "hooks", "usage", "handoff"], "version": "1.0.1",
     "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
     "activationEvents": ["onStartupFinished"], "extensionKind": ["workspace"],
@@ -25,6 +25,7 @@ package = {
                      for k, v in commands.items()],
         "configuration": {"title": "TurnKeeper", "properties": {
             "turnkeeper.enabled": boolean("Run the checks."),
+            "turnkeeper.autoInstallHooks": boolean("Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings."),
             "turnkeeper.warnAt": number(15, "Turn in a chat at which to warn and write a handoff. `0` is off."),
             "turnkeeper.limit": number(25, "Most turns allowed in one chat. `0` is no limit."),
             "turnkeeper.dailyWarn": number(50, "Warn at this many turns in a day. `0` is off."),
