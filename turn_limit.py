@@ -152,9 +152,11 @@ HAIKU_LONG = (.5, .625, 1, .05, 2.5)  # Haiku 5.5, prompts over 100,000 tokens
 
 
 def transcript_usage(path):
-    """(tokens, dollars, some model had no price) for a Claude Code chat and its subagents."""
+    """(tokens, dollars, some model had no price, where it went) for a Claude Code chat
+    and its subagents. The last is numbers and a model name only, for the coaching tips."""
     main_file = Path(path)
     messages = {}
+    big = 0  # very large tool results, re-sent with every later turn
     for file in [main_file, *main_file.with_suffix("").glob("subagents/*.jsonl")]:
         try:
             lines = file.open(errors="replace")
@@ -167,11 +169,16 @@ def transcript_usage(path):
                     message = entry["message"]
                     if entry["type"] == "assistant" and message.get("usage"):
                         # One reply spans several lines; the last has the final counts.
-                        messages[message.get("id") or (file, number_)] = message
+                        messages[message.get("id") or (file, number_)] = (file == main_file, message)
+                    elif entry["type"] == "user" and file == main_file:
+                        big += sum(result_size(part) > BIG_RESULT for part in message["content"]
+                                   if isinstance(part, dict) and part.get("type") == "tool_result")
                 except (ValueError, KeyError, TypeError, AttributeError):
                     pass
     tokens, cost, unpriced = 0, 0.0, False
-    for message in messages.values():
+    kinds = {"input": 0.0, "write": 0.0, "read": 0.0, "output": 0.0}
+    subagents, peak, rebuilds, replies, models = 0.0, 0, 0, 0, {}
+    for main, message in messages.values():
         use = message["usage"]
         fresh = use.get("input_tokens") or 0
         write = use.get("cache_creation_input_tokens") or 0
@@ -179,16 +186,42 @@ def transcript_usage(path):
         out = use.get("output_tokens") or 0
         hour = (use.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
         tokens += fresh + write + read + out
+        if main:
+            replies += 1
+            peak = max(peak, fresh + write + read)
+            # Most of the context written again, not read: the cache had expired or changed.
+            rebuilds += replies > 1 and write >= 20_000 and write > read
         model = re.sub(r"(-\d{8})?(\[1m\])?$", "", str(message.get("model")))
         price = PRICES.get(model)
         if model == "claude-haiku-5-5" and fresh + write + read > 100_000:
             price = HAIKU_LONG
         if price:
-            cost += (fresh * price[0] + (write - hour) * price[1] + hour * price[2]
-                     + read * price[3] + out * price[4]) / 1_000_000
+            parts = {"input": fresh * price[0], "write": (write - hour) * price[1] + hour * price[2],
+                     "read": read * price[3], "output": out * price[4]}
+            for kind, value in parts.items():
+                kinds[kind] += value / 1_000_000
+            spent = sum(parts.values()) / 1_000_000
+            cost += spent
+            models[model] = models.get(model, 0) + spent
+            if not main:
+                subagents += spent
         elif fresh + write + read + out:
             unpriced = True
-    return tokens, cost, unpriced
+    detail = {kind: round(value, 4) for kind, value in kinds.items()}
+    detail.update(subagents=round(subagents, 4), peak=peak, rebuilds=rebuilds, bigResults=big,
+                  model=max(models, key=models.get) if models else "")
+    return tokens, cost, unpriced, detail
+
+
+BIG_RESULT = 40_000  # characters, roughly 10,000 tokens
+
+
+def result_size(part):
+    """Characters of text in a tool result. Images are left out."""
+    content = part.get("content")
+    if isinstance(content, str):
+        return len(content)
+    return sum(len(str(item.get("text", ""))) for item in content or [] if isinstance(item, dict))
 
 
 def short(count):
@@ -263,7 +296,7 @@ def record(sid, root, tool, state, doc, **extra):
         entry.update(project=str(root), tool=tool, turns=turns, limit=LIMIT, updated=now,
                      tokens=state["tokens"], cost=round(state["cost"], 4),
                      costPartial=state["unpriced"], repeats=state["repeats"],
-                     handoff=str(doc), **extra)
+                     handoff=str(doc), detail=state["detail"], **extra)
         sessions[sid] = entry
         oldest = (datetime.now() - timedelta(days=90)).isoformat()
         save_json(SESSIONS, {k: v for k, v in sessions.items() if v.get("updated", "") >= oldest})
@@ -497,7 +530,7 @@ def main():
         state = {}
     for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
                        ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
-                       ("unpriced", False), ("nudged", False), ("coached", "")):
+                       ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", "")):
         state.setdefault(key, empty)
     if not SAVE_PROMPTS:
         state.update(prompts=[], words=[], last_reply="")
@@ -505,7 +538,8 @@ def main():
     tool = "claude" if "--claude" in sys.argv else "copilot"
     if tool == "claude" and data.get("transcript_path"):
         try:
-            state["tokens"], state["cost"], state["unpriced"] = transcript_usage(data["transcript_path"])
+            (state["tokens"], state["cost"], state["unpriced"],
+             state["detail"]) = transcript_usage(data["transcript_path"])
         except OSError:
             pass
     share, spent = budget_used(state)

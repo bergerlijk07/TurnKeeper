@@ -228,7 +228,7 @@ function activate(context) {
       }
     },
     showUsage: async () => { if (await run('--usage') !== undefined) output.show(); },
-    openSettings: () => vscode.commands.executeCommand('workbench.action.openSettings', 'turnkeeper'),
+    openSettings: () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`),
     openHandoff: async () => {
       const files = [];
       for (const folder of vscode.workspace.workspaceFolders || []) {
