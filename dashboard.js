@@ -1,39 +1,136 @@
-// The dashboard page. Plain HTML and CSS with no scripts, built from the local files.
+// The dashboard page. HTML, CSS and SVG with no scripts, built from the local files.
+// Its only links open Settings.
 const path = require('path');
 
 const escape = (value) => String(value).replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 const sum = (rows, key) => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 // Chats started without a folder run in a throwaway one whose name means nothing.
 const folder = (project) => {
   const name = path.basename(String(project || ''));
   return name.startsWith('scratch-') ? 'No folder' : name;
 };
+const money = (value, partial) => `$${(Number(value) || 0).toFixed(2)}${partial ? '+' : ''}`;
+const two = (n) => String(n).padStart(2, '0');
+const dayKey = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+const daysAgo = (now, n) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n));
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dayName = (key) => `${MONTHS[Number(key.slice(5, 7)) - 1]} ${Number(key.slice(8, 10))}`;
+const TOOLS = { claude: 'Claude Code', copilot: 'Copilot' };
+const total = (tools) => Object.values(tools || {}).reduce((a, b) => a + b, 0);
 
-const card = (label, value) => `<div class="card">${escape(label)}<b>${escape(value)}</b></div>`;
-
-function bars(rows) {
-  const max = Math.max(1, ...rows.map(([, value]) => value));
-  return rows.map(([label, value]) => `<div class="row"><span>${escape(label)}</span>`
-    + `<div class="track"><div class="bar" style="width:${(100 * value) / max}%"></div></div>`
-    + `<span class="num">${escape(short(value))}</span></div>`).join('');
+function when(updated, now) {
+  const text = String(updated || '');
+  if (!text) return '';
+  const day = text.slice(0, 10);
+  const label = day === daysAgo(now, 0) ? 'Today' : day === daysAgo(now, 1) ? 'Yesterday' : dayName(day);
+  return `${label}, ${text.slice(11, 16)}`;
 }
 
-function render(usage, sessions, limits) {
+// How close a number is to its limit: a class for the color and words for everyone.
+function level(used, limit, reached) {
+  const share = limit > 0 ? used / limit : 0;
+  if (reached || share >= 1) return ['full', '■ Limit reached'];
+  if (share >= 0.8) return ['near', '▲ Almost there'];
+  return limit > 0 ? ['ok', '● On track'] : ['off', 'No limit set'];
+}
+
+const bar = (used, limit, state) => `<div class="track"><div class="fill ${state}" `
+  + `style="width:${limit > 0 ? Math.min(100, (100 * used) / limit) : 0}%"></div></div>`;
+
+// The latest chat: a ring that fills up, and a sentence saying what is left.
+function hero(chat, limit, now) {
+  if (!chat) {
+    return '<section class="card hero"><div><h2>No chats yet</h2>'
+      + '<div class="muted">Send a prompt in a Claude Code or Copilot chat and it will show up here.</div></div></section>';
+  }
+  const used = Number(chat.turns) || 0;
+  const [state, word] = level(used, limit, Boolean(chat.blocked));
+  const left = Math.max(0, limit - used);
+  let headline = `${plural(used, 'turn')} so far`;
+  let advice = 'No turn limit is set.';
+  if (state === 'full') [headline, advice] = ['This chat is full', 'Start a new chat and attach the handoff file.'];
+  else if (limit > 0) {
+    headline = `${plural(left, 'turn')} left in this chat`;
+    advice = state === 'near' ? 'Wrap up soon, then continue in a new chat.' : 'You have room to keep going.';
+  }
+  const round = 2 * Math.PI * 52;
+  const share = limit > 0 ? Math.min(1, state === 'full' ? 1 : used / limit) : 0;
+  const facts = [folder(chat.project), TOOLS[chat.tool] || chat.tool, when(chat.updated, now),
+    chat.tokens ? `${short(chat.tokens)} tokens` : '', chat.tokens ? `about ${money(chat.cost, chat.costPartial)}` : ''];
+  return `<section class="card hero ${state}">
+<svg viewBox="0 0 120 120" width="128" height="128" role="img" aria-label="${used}${limit > 0 ? ` of ${limit}` : ''} turns used">
+<circle class="rail" cx="60" cy="60" r="52"/>
+<circle class="arc" cx="60" cy="60" r="52" stroke-dasharray="${(share * round).toFixed(1)} ${round.toFixed(1)}" transform="rotate(-90 60 60)"/>
+<text x="60" y="62" class="num">${used}</text><text x="60" y="82" class="of">${limit > 0 ? `of ${limit}` : 'turns'}</text>
+</svg>
+<div><span class="badge">${word}</span><h2>${headline}</h2><div>${advice}</div>
+<div class="chips">${facts.filter(Boolean).map((f) => `<span>${escape(f)}</span>`).join('')}</div></div>
+</section>`;
+}
+
+const stat = (label, value, note, extra = '') => `<div class="card stat"><div class="muted">${escape(label)}</div>`
+  + `<div class="big">${escape(value)}</div>${extra}<div class="muted">${escape(note)}</div></div>`;
+
+// One column per calendar day, stacked by tool, so quiet days show as gaps.
+function activity(days, now) {
+  const keys = Array.from({ length: 14 }, (_, i) => daysAgo(now, 13 - i));
+  const max = Math.max(1, ...keys.map((key) => total(days[key])));
+  const cols = keys.map((key) => {
+    const tools = days[key] || {};
+    const value = total(tools);
+    const parts = Object.keys(TOOLS).filter((t) => tools[t]);
+    const tip = `${dayName(key)}: ${plural(value, 'turn')}${parts.length ? ` (${parts.map((t) => `${TOOLS[t]} ${tools[t]}`).join(', ')})` : ''}`;
+    return `<div class="col" title="${escape(tip)}"><div class="stem"><span class="val">${value || ''}</span>`
+      + parts.slice().reverse().map((t) => `<i class="${t}" style="height:${(82 * tools[t]) / max}%"></i>`).join('')
+      + `</div><span class="muted">${Number(key.slice(8, 10))}</span></div>`;
+  }).join('');
+  return `<section class="card"><div class="head"><h3>Activity</h3><div class="legend">`
+    + Object.entries(TOOLS).map(([t, name]) => `<span><i class="${t}"></i>${name}</span>`).join('')
+    + `</div></div><div class="chart">${cols}</div>`
+    + `<div class="muted">Turns per day, ${dayName(keys[0])} to today. Hover a day for details.</div></section>`;
+}
+
+function projects(chats) {
+  const turns = new Map();
+  for (const chat of chats) turns.set(folder(chat.project), (turns.get(folder(chat.project)) || 0) + (Number(chat.turns) || 0));
+  const rows = [...turns].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const max = Math.max(1, ...rows.map(([, value]) => value));
+  return '<section class="card"><div class="head"><h3>Top projects</h3><span class="muted">turns</span></div>'
+    + (rows.length ? rows.map(([name, value]) => `<div class="project"><div class="head"><span>${escape(name)}</span>`
+      + `<b>${value}</b></div>${bar(value, max, 'ok')}</div>`).join('') : '<div class="muted">Nothing yet.</div>')
+    + '</section>';
+}
+
+function render(usage, sessions, limits, now = new Date()) {
   const chats = Object.values(sessions)
     .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
-  const days = Object.entries(usage.days || {}).sort().slice(-14)
-    .map(([date, tools]) => [date, Object.values(tools).reduce((a, b) => a + b, 0)]);
-  const set = (value, text = value) => (value > 0 ? text : 'Off');
+  const days = usage.days || {};
+  const span = (from) => Array.from({ length: 7 }, (_, i) => total(days[daysAgo(now, from + i)])).reduce((a, b) => a + b, 0);
+  const today = total(days[daysAgo(now, 0)]);
+  const week = span(0);
+  const before = span(7);
+  const trend = !before ? 'No turns the week before'
+    : week === before ? 'Same as the week before'
+      : `${week > before ? '↑' : '↓'} ${Math.abs(Math.round((100 * (week - before)) / before))}% on the week before`;
+  const [todayState] = level(today, limits.dailyWarn);
   const blocked = chats.filter((chat) => chat.blocked).length;
 
-  const table = chats.slice(0, 20).map((chat) => `<tr><td>${escape(folder(chat.project))}</td>`
-    + `<td>${escape(String(chat.updated || '').slice(0, 16).replace('T', ' '))}</td>`
-    + `<td>${escape(chat.tool || '')}</td><td>${escape(chat.turns || 0)}</td>`
-    + `<td>${escape(chat.tokens ? short(chat.tokens) : '—')}</td>`
-    + `<td>${chat.tokens ? `$${(Number(chat.cost) || 0).toFixed(2)}${chat.costPartial ? '+' : ''}` : '—'}</td>`
-    + `<td>${chat.blocked ? 'Yes' : 'No'}</td></tr>`).join('');
+  const table = chats.slice(0, 10).map((chat) => {
+    const used = Number(chat.turns) || 0;
+    const [state, word] = level(used, limits.limit, Boolean(chat.blocked));
+    return `<tr><td><b>${escape(folder(chat.project))}</b><div class="muted">${escape(when(chat.updated, now))}</div></td>`
+      + `<td>${escape(TOOLS[chat.tool] || chat.tool || '')}</td>`
+      + `<td class="turns"><span>${used}</span>${bar(used, limits.limit, state)}</td>`
+      + `<td class="num">${escape(chat.tokens ? short(chat.tokens) : '—')}</td>`
+      + `<td class="num">${chat.tokens ? money(chat.cost, chat.costPartial) : '—'}</td>`
+      + `<td><span class="badge ${state}">${state === 'off' ? 'Open' : word}</span></td></tr>`;
+  }).join('');
+
+  const rule = (name, value, text, meaning) => `<div class="rule"><div class="head"><span>${name}</span>`
+    + `<b class="${value > 0 ? '' : 'muted'}">${value > 0 ? escape(text) : 'Off'}</b></div><div class="muted">${meaning}</div></div>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -43,52 +140,81 @@ function render(usage, sessions, limits) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurnKeeper Dashboard</title>
 <style>
-body{font-family:var(--vscode-font-family,system-ui);color:var(--vscode-foreground,#222);padding:16px}
-h1{font-size:20px;margin:0 0 4px} h2{font-size:14px;margin:24px 0 8px}
-.muted{color:var(--vscode-descriptionForeground,#666)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.card{border:1px solid var(--vscode-widget-border,#8884);border-radius:6px;padding:12px}
-.card b{display:block;font-size:22px;margin-top:4px}
-.row{display:grid;grid-template-columns:140px 1fr 56px;gap:8px;align-items:center;margin-top:6px}
-.row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.track{background:var(--vscode-widget-border,#8883);border-radius:3px;height:12px}
-.bar{background:var(--vscode-charts-blue,#3b82f6);border-radius:3px;height:12px}
-.num{text-align:right}
-.scroll{overflow-x:auto} table{border-collapse:collapse;width:100%}
-th,td{text-align:left;padding:4px 8px;border-bottom:1px solid var(--vscode-widget-border,#8884);white-space:nowrap}
+body{--claude:#257de0;--copilot:#f47230;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
+--line:var(--vscode-widget-border,#8883);--panel:var(--vscode-editorWidget-background,#f7f7f8);
+font-family:var(--vscode-font-family,system-ui);font-size:13px;line-height:1.45;color:var(--vscode-foreground,#222);
+max-width:920px;margin:0 auto;padding:24px 20px}
+body.vscode-dark{--claude:#338ced;--copilot:#e76624;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
+h1,h2,h3{margin:0} h1{font-size:22px} h2{font-size:22px;margin:6px 0 2px} h3{font-size:13px}
+.muted{color:var(--vscode-descriptionForeground,#666);font-size:12px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+header{margin-bottom:18px}
+.button{text-decoration:none;font-size:12px;padding:6px 14px;border-radius:6px;background:var(--vscode-button-background,#257de0);color:var(--vscode-button-foreground,#fff)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+.ok{--tone:var(--claude)} .near{--tone:var(--warn)} .full{--tone:var(--bad)} .off{--tone:var(--line)}
+.hero{display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+.hero.ok{--tone:var(--good)}
+.rail,.arc{fill:none;stroke-width:11} .rail{stroke:var(--line)} .arc{stroke:var(--tone);stroke-linecap:round}
+svg text{fill:currentColor;text-anchor:middle} svg .num{font-size:32px;font-weight:700} svg .of{font-size:12px;opacity:.7}
+.badge{display:inline-block;white-space:nowrap;font-size:11px;font-weight:600;padding:1px 9px;border-radius:10px;border:1px solid var(--tone)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.chips span{font-size:12px;padding:2px 10px;border-radius:10px;border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}
+.big{font-size:28px;font-weight:700;margin:2px 0}
+.split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px}
+@media (max-width:640px){.split{grid-template-columns:minmax(0,1fr)}}
+.legend{display:flex;gap:12px;font-size:12px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+i.claude{background:var(--claude)} i.copilot{background:var(--copilot)}
+.chart{display:flex;gap:4px;height:160px;margin:8px 0}
+.col{flex:1;display:flex;flex-direction:column;align-items:center;min-width:0;border-radius:6px}
+.col:hover{background:var(--vscode-list-hoverBackground,#8881)}
+.stem{flex:1;width:100%;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;border-bottom:1px solid var(--line)}
+.stem i{width:70%;max-width:24px;min-height:2px} .stem i:first-of-type{border-radius:4px 4px 0 0}
+.val{font-size:11px}
+.track{background:var(--line);border-radius:4px;height:6px;overflow:hidden}
+.fill{height:6px;border-radius:4px;background:var(--tone)}
+.project{margin-top:12px} .project span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.project .track{margin-top:4px}
+section.list{margin-top:12px}
+.scroll{overflow-x:auto} table{border-collapse:collapse;width:100%;margin-top:6px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+th{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground,#666)}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.turns span{display:inline-block;width:28px;font-variant-numeric:tabular-nums} .turns .track{display:inline-block;width:80px;vertical-align:middle}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px 24px;margin-top:12px}
 </style>
 </head>
 <body>
-<h1>TurnKeeper Dashboard</h1>
-<div class="muted">${chats.length ? `${blocked} of ${chats.length} recorded chats were blocked at a limit.`
-    : 'No chats recorded yet. Send a prompt in a Claude Code or Copilot chat.'}</div>
-
-<h2>Limits set</h2>
-<div class="grid">
-${card('Turns per chat', set(limits.limit))}
-${card('Warn at turn', set(limits.warnAt))}
-${card('Tokens per chat', set(limits.tokenLimit, short(limits.tokenLimit)))}
-${card('Cost per chat', set(limits.costLimit, `$${limits.costLimit}`))}
-${card('Daily warning (turns)', set(limits.dailyWarn))}
-${card('Total warning (turns)', set(limits.totalWarn))}
+<header class="head"><div><h1>TurnKeeper</h1><div class="muted">Your usage on this computer</div></div>
+<a class="button" href="command:turnkeeper.openSettings">Change limits</a></header>
+${hero(chats[0], limits.limit, now)}
+<div class="stats">
+${stat('Turns today', today, limits.dailyWarn > 0 ? `Warning at ${limits.dailyWarn}` : 'No daily warning',
+    limits.dailyWarn > 0 ? bar(today, limits.dailyWarn, todayState) : '')}
+${stat('Last 7 days', week, trend)}
+${stat('Tokens', short(sum(chats, 'tokens')), 'Claude Code chats on record')}
+${stat('Estimated cost', money(sum(chats, 'cost')), 'At list prices, not your bill')}
 </div>
-
-<h2>Totals</h2>
-<div class="grid">
-${card('Turns counted', usage.total || 0)}
-${card('Recorded chats', chats.length)}
-${card('Tokens in recorded chats', short(sum(chats, 'tokens')))}
-${card('Estimated cost of them', `$${sum(chats, 'cost').toFixed(2)}`)}
+<div class="split">
+${activity(days, now)}
+${projects(chats)}
 </div>
-
-<h2>Turns per day (last 14 days with use)</h2>
-${days.length ? bars(days) : '<div class="muted">Nothing yet.</div>'}
-
-<h2>Recent chats</h2>
+<section class="card list"><div class="head"><h3>Recent chats</h3>
+<span class="muted">${plural(chats.length, 'chat')} recorded · ${blocked} blocked · ${plural(usage.total || 0, 'turn')} in total</span></div>
 <div class="scroll"><table>
-<tr><th>Project</th><th>Last used</th><th>Tool</th><th>Turns</th><th>Tokens</th><th>Cost</th><th>Blocked</th></tr>
+<tr><th>Project</th><th>Tool</th><th>Turns</th><th class="num">Tokens</th><th class="num">Cost</th><th>Status</th></tr>
 ${table}
-</table></div>
+</table></div></section>
+<section class="card list"><h3>Limits and warnings</h3><div class="rules">
+${rule('Turns per chat', limits.limit, limits.limit, 'Blocks further prompts in that chat.')}
+${rule('Warn at turn', limits.warnAt, limits.warnAt, 'Warns and asks for a handoff summary.')}
+${rule('Tokens per chat', limits.tokenLimit, short(limits.tokenLimit), 'Optional budget, off unless you set it. Claude Code only.')}
+${rule('Cost per chat', limits.costLimit, `$${limits.costLimit}`, 'Optional budget, off unless you set it. Claude Code only.')}
+${rule('Daily warning', limits.dailyWarn, `${limits.dailyWarn} turns`, 'Warns only.')}
+${rule('Total warning', limits.totalWarn, `${limits.totalWarn} turns`, 'Warns only.')}
+</div></section>
 </body>
 </html>`;
 }

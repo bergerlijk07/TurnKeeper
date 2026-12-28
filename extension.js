@@ -81,6 +81,12 @@ function activate(context) {
   const output = vscode.window.createOutputChannel('TurnKeeper');
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 50);
   status.command = 'turnkeeper.dashboard';
+  // A labelled button, since the meter does not look clickable. Lower priority puts it just after.
+  const button = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 49);
+  button.command = 'turnkeeper.dashboard';
+  button.text = '$(graph) Dashboard';
+  button.tooltip = 'Open the TurnKeeper dashboard';
+  button.show();
 
   let panel;
   const drawDashboard = () => {
@@ -192,7 +198,7 @@ function activate(context) {
     dashboard: () => {
       if (panel) return panel.reveal();
       panel = vscode.window.createWebviewPanel('turnkeeper.dashboard', 'TurnKeeper Dashboard',
-        vscode.ViewColumn.Active, {});
+        vscode.ViewColumn.Active, { enableCommandUris: ['turnkeeper.openSettings'] });
       panel.onDidDispose(() => { panel = undefined; });
       return drawDashboard();
     },
@@ -242,7 +248,7 @@ function activate(context) {
   }
 
   saveConfig(context.extension.id);
-  context.subscriptions.push(output, status, vscode.workspace.onDidChangeConfiguration((event) => {
+  context.subscriptions.push(output, status, button,vscode.workspace.onDidChangeConfiguration((event) => {
     if (event.affectsConfiguration('turnkeeper')) { saveConfig(context.extension.id); refresh(); }
   }));
   fs.watchFile(USAGE, { interval: 3000 }, refresh);
