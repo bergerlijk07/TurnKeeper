@@ -14,7 +14,7 @@ and writes a handoff summary so you can continue in a fresh chat.
 - It saves the start of each prompt in a `.handoffs/` folder inside your project.
 
 ## Install
-1. Download the `.vsix` file from the [latest release](https://github.com/bergerlijk07/TurnKeeper/releases/latest).
+1. Download the `.vsix` file from the [newest release](https://github.com/bergerlijk07/TurnKeeper/releases) (under **Assets**).
 2. In VS Code open **Extensions**, click **...**, choose **Install from VSIX...** and pick the file.
 3. Run **Developer: Reload Window** from the Command Palette (Cmd+Shift+P or Ctrl+Shift+P).
 4. Start a new chat.
