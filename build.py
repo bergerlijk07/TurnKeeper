@@ -14,6 +14,7 @@ boolean = lambda text: {"type": "boolean", "default": True, "scope": "applicatio
 amount = {"type": "number", "minimum": 0, "default": 0, "scope": "application",
           "markdownDescription": "Most estimated US dollars one Claude Code chat may use. `0` is off."}
 commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage": "Show Usage",
+            "dashboard": "Dashboard",
             "openHandoff": "Open Latest Handoff", "continueChat": "Continue in New Chat",
             "weeklyReport": "Weekly Report", "recommendLimit": "Suggest a Turn Limit",
             "openSettings": "Open Settings"}
@@ -23,7 +24,7 @@ package = {
     "categories": ["Other"], "keywords": ["claude", "copilot", "hooks", "usage", "handoff"], "version": "1.1.0",
     "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
-    "activationEvents": ["onStartupFinished"], "extensionKind": ["workspace"],
+    "activationEvents": ["onStartupFinished", "onUri"], "extensionKind": ["workspace"],
     "contributes": {
         "commands": [{"command": f"turnkeeper.{k}", "title": v, "category": "TurnKeeper"}
                      for k, v in commands.items()],
@@ -71,6 +72,6 @@ out = here / f"{package['name']}-{package['version']}.vsix"
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     z.writestr("[Content_Types].xml", types)
-    for name in ["package.json", "extension.js", "turn_limit.py", "README.md"]:
+    for name in ["package.json", "extension.js", "dashboard.js", "turn_limit.py", "README.md"]:
         z.write(here / name, f"extension/{name}")
 print("Built", out)

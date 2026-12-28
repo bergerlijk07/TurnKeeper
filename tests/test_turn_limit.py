@@ -52,6 +52,12 @@ class Hook(unittest.TestCase):
         self.assertEqual(self.chat()["turns"], 2)
         self.assertTrue(Path(self.chat()["handoff"]).exists())
 
+    def test_blocked_message_links_to_a_new_chat(self):
+        self.config(limit=1, continueLink="vscode://local.turnkeeper/continue")
+        self.prompt("add a login page")
+        self.assertIn("Continue in New Chat: vscode://local.turnkeeper/continue?session=s1\n",
+                      self.prompt("add a logout button").stderr)
+
     def test_summary_requested_when_limit_is_below_warning(self):
         self.config(limit=1, warnAt=15)
         self.prompt("add a login page")
