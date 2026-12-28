@@ -9,6 +9,14 @@ An independent project, not affiliated with Anthropic, GitHub or Microsoft.
 - Warns on daily and all-time turn counts. Turns are not tokens or cost.
 - Dashboard (the **Dashboard** button in the status bar, or **TurnKeeper: Dashboard**): the limits that are set, totals, turns per day and recent chats, read from your own machine.
 - Coaching (on the dashboard): where tokens went, such as long history, cache rebuilds or repeated prompts, and what to do about it. Token findings are Claude Code only.
+- Dashboard graphs: 13-week activity, cost and tokens per day, cost by token type and model, context
+  per reply, most used tools and this week against last week. Token and cost graphs are Claude Code only.
+- On startup, imports Claude Code chats from the last 90 days that are still on your computer, so the
+  graphs include past use. Only numbers, model, tool and folder names are kept. Imported turns do not
+  trigger warnings. Copilot history is not imported.
+- Warns once when a chat's context reaches 150,000 tokens (Claude Code only).
+- After a long break, stops a prompt once if the cache has expired and the context is large
+  (Claude Code only). Send it again to go ahead.
 - Status bar meter: this chat's turn out of the limit (or just the limit before a chat starts), and today's total. Hover to see the limits that are set; click it to open the dashboard. Warns on the last turn.
 - **Continue in New Chat** opens a fresh chat with the handoff prompt filled in. You press send. The blocked message has a link that does the same, if your chat shows it as clickable.
 - Token and cost budget per chat (Claude Code only, off by default).
@@ -19,8 +27,7 @@ An independent project, not affiliated with Anthropic, GitHub or Microsoft.
 - Hides common passwords and keys in handoff files. You can turn prompt saving off.
 
 ## Requirements
-macOS or Linux, `python3`, and the Claude Code and/or GitHub Copilot extension. Pop-ups are macOS only.
-Windows is not supported.
+macOS or Linux with `python3` (Windows with `python` on the PATH is new and not yet tried on a real machine), and the Claude Code and/or GitHub Copilot extension. Pop-ups are macOS only.
 
 ## Getting started
 1. Install the extension. It adds its hooks automatically and tells you.
@@ -41,12 +48,24 @@ total warning 500. `0` turns a check off.
 
 ## What it changes on your computer
 - Adds hooks to `~/.claude/settings.json` (a backup is made first) and `~/.copilot/hooks/turnkeeper.json`.
-- Stores its script, settings, turn counts and per-chat totals (no prompt text) in `~/.turnkeeper/`.
+- Stores its script, settings, turn counts and per-chat totals (numbers, model and tool names, no prompt text) in `~/.turnkeeper/`.
 - Saves the start of each prompt, and Claude's last reply, in a `.handoffs/` folder in your project.
   The folder ignores itself in git. Common password and key formats are hidden, but not every secret
   will be caught. Delete the folder if your prompts contain anything sensitive.
 
 The extension itself sends nothing over the network.
+
+## Development
+Needs Python 3 and Node 22. No npm packages.
+
+```bash
+python3 -m unittest discover -s tests   # hook tests
+node --test tests/test_dashboard.js     # dashboard tests
+python3 build.py                        # builds the .vsix
+```
+
+`build.py` also writes `package.json`, so change settings and commands there.
+GitHub Actions runs these on Ubuntu, macOS and Windows for each pull request.
 
 ## Uninstall
 Run **TurnKeeper: Remove Hooks** first, then uninstall the extension. Otherwise the hooks stay active.

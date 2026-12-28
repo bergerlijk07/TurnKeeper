@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "turn_limit.py"
@@ -18,7 +19,9 @@ class Hook(unittest.TestCase):
         self.project = Path(temp.name).resolve() / "project"
         self.home.mkdir()
         self.project.mkdir()
-        self.env = {"HOME": str(self.home), "PATH": os.environ["PATH"], "TURN_NOTIFY": "0"}
+        self.env = {"HOME": str(self.home), "USERPROFILE": str(self.home), "PATH": os.environ["PATH"],
+                    "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""), "PYTHONUTF8": "1",
+                    "TURN_NOTIFY": "0"}
 
     def config(self, **values):
         folder = self.home / ".turnkeeper"
@@ -122,6 +125,74 @@ class Hook(unittest.TestCase):
         self.assertEqual((detail["rebuilds"], detail["bigResults"], detail["peak"]), (1, 1, 40000))
         self.assertAlmostEqual(detail["write"], .1775)
         self.assertEqual(detail["model"], "claude-sonnet-5-6")
+
+    def transcript(self, context, minutes_ago, hour=False):
+        stamp = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+        usage = {"cache_creation_input_tokens": context}
+        if hour:
+            usage["cache_creation"] = {"ephemeral_1h_input_tokens": context}
+        path = self.home / "chat.jsonl"
+        path.write_text(json.dumps({"type": "assistant", "timestamp": stamp.isoformat(), "message": {
+            "id": "m1", "model": "claude-sonnet-5-6", "usage": usage,
+            "content": [{"type": "tool_use", "id": "t1", "name": "Read"}]}}) + "\n")
+        return str(path)
+
+    def test_large_context_warns_once(self):
+        path = self.transcript(160000, minutes_ago=0)
+        self.assertIn("/compact", self.prompt("add a login page", transcript_path=path).stdout)
+        self.assertNotIn("/compact", self.prompt("style the header", transcript_path=path).stdout)
+        detail = self.chat()["detail"]
+        self.assertEqual((detail["timeline"], detail["tools"]), ([160000], {"Read": 1}))
+        self.assertEqual(sum(day[0] for day in detail["days"].values()), 160000)
+
+    def test_context_warning_off_or_under(self):
+        path = self.transcript(100000, minutes_ago=0)
+        self.assertNotIn("/compact", self.prompt("add a login page", transcript_path=path).stdout)
+        self.config(contextWarn=0)
+        path = self.transcript(900000, minutes_ago=0)
+        self.assertNotIn("/compact", self.prompt("style the header", transcript_path=path).stdout)
+
+    def test_cold_cache_stops_one_prompt(self):
+        path = self.transcript(80000, minutes_ago=10)
+        stopped = self.prompt("add a login page", transcript_path=path)
+        self.assertEqual(stopped.returncode, 2)
+        self.assertIn("about $0.20", stopped.stderr)
+        self.assertEqual(self.prompt("add a login page", transcript_path=path).returncode, 0)
+        self.assertEqual(self.chat()["turns"], 1)
+
+    def test_cold_cache_respects_lifetime_size_commands_and_setting(self):
+        warm = self.transcript(80000, minutes_ago=30, hour=True)
+        self.assertEqual(self.prompt("add a login page", transcript_path=warm).returncode, 0)
+        small = self.transcript(10000, minutes_ago=600)
+        self.assertEqual(self.prompt("style the header", transcript_path=small).returncode, 0)
+        cold = self.transcript(80000, minutes_ago=600)
+        self.assertEqual(self.prompt("/review", transcript_path=cold).returncode, 0)
+        self.hook("PreCompact", transcript_path=cold)
+        self.assertEqual(self.prompt("write the tests", transcript_path=cold).returncode, 0)
+        self.config(cacheWarn=False)
+        other = self.transcript(80000, minutes_ago=600)
+        self.assertEqual(self.prompt("fix the footer", "s2", transcript_path=other).returncode, 0)
+
+    def test_imports_past_chats_once(self):
+        folder = self.home / ".claude" / "projects" / "p"
+        folder.mkdir(parents=True)
+        stamp = datetime.now(timezone.utc).isoformat()
+
+        def line(kind, **message):
+            return json.dumps({"type": kind, "timestamp": stamp, "cwd": "/x/demo", "message": message})
+
+        (folder / "old.jsonl").write_text("\n".join([
+            line("user", content="secret plan"),
+            line("assistant", id="m1", model="claude-sonnet-5-6", usage={"output_tokens": 100}),
+            line("user", content=[{"type": "tool_result", "content": "ok"}])]) + "\n")
+        self.config(dailyWarn=1)
+        for _ in range(2):
+            self.assertEqual(self.run_script("--import").returncode, 0)
+        usage = json.loads((self.home / ".turnkeeper" / "usage.json").read_text())
+        self.assertEqual([day["claude"] for day in usage["imported"].values()], [1])
+        self.assertEqual((usage["total"], usage["days"]), (0, {}))
+        self.assertEqual((self.chat("old")["turns"], self.chat("old")["tokens"]), (1, 100))
+        self.assertNotIn("secret", (self.home / ".turnkeeper" / "sessions.json").read_text())
 
     def test_new_topic_nudge(self):
         for text in ("build the login form", "validate the login form", "test the login form"):

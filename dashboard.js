@@ -2,9 +2,8 @@
 // Its only links open Settings.
 const path = require('path');
 const { coach } = require('./coach');
+const { charts, escape } = require('./charts');
 
-const escape = (value) => String(value).replace(/[&<>"']/g,
-  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 const sum = (rows, key) => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -122,7 +121,13 @@ function coaching(chats) {
 function render(usage, sessions, limits, now = new Date()) {
   const chats = Object.values(sessions)
     .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
-  const days = usage.days || {};
+  // Live counts plus turns imported from older chats.
+  const days = { ...usage.days };
+  for (const [key, tools] of Object.entries(usage.imported || {})) {
+    days[key] = { ...days[key] };
+    for (const [tool, count] of Object.entries(tools)) days[key][tool] = (days[key][tool] || 0) + count;
+  }
+  const allTurns = (usage.total || 0) + Object.values(usage.imported || {}).reduce((a, tools) => a + total(tools), 0);
   const span = (from) => Array.from({ length: 7 }, (_, i) => total(days[daysAgo(now, from + i)])).reduce((a, b) => a + b, 0);
   const today = total(days[daysAgo(now, 0)]);
   const week = span(0);
@@ -155,11 +160,11 @@ function render(usage, sessions, limits, now = new Date()) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurnKeeper Dashboard</title>
 <style>
-body{--claude:#257de0;--copilot:#f47230;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
+body{--claude:#257de0;--copilot:#f47230;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
 --line:var(--vscode-widget-border,#8883);--panel:var(--vscode-editorWidget-background,#f7f7f8);
 font-family:var(--vscode-font-family,system-ui);font-size:13px;line-height:1.45;color:var(--vscode-foreground,#222);
 max-width:920px;margin:0 auto;padding:24px 20px}
-body.vscode-dark{--claude:#338ced;--copilot:#e76624;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
+body.vscode-dark{--claude:#338ced;--copilot:#e76624;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
 h1,h2,h3{margin:0} h1{font-size:22px} h2{font-size:22px;margin:6px 0 2px} h3{font-size:13px}
 .muted{color:var(--vscode-descriptionForeground,#666);font-size:12px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -199,6 +204,23 @@ th{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .turns span{display:inline-block;width:28px;font-variant-numeric:tabular-nums} .turns .track{display:inline-block;width:80px;vertical-align:middle}
 .tip{padding:10px 0;border-bottom:1px solid var(--line)} .tip:last-of-type{margin-bottom:8px}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.heatmap{display:grid;grid-template-rows:repeat(7,16px);grid-auto-flow:column;grid-auto-columns:16px;gap:3px;margin:10px 0;overflow-x:auto}
+.heatmap i,.legend i[class^=heat]{border-radius:2px;background:var(--c1)}
+.legend i[class^=heat]{margin-right:3px}
+.heatmap i.heat0,.legend i.heat0{background:var(--line)} i.heat1{opacity:.3} i.heat2{opacity:.5} i.heat3{opacity:.75}
+.columns{display:flex;gap:2px;height:100px;margin:6px 0;border-bottom:1px solid var(--line)}
+.columns div{flex:1;display:flex;align-items:flex-end;min-width:0}
+.columns i{width:100%;background:var(--c1);border-radius:3px 3px 0 0}
+.columns div:hover,.heatmap i:hover{outline:1px solid var(--vscode-focusBorder,#888)}
+summary{cursor:pointer}
+.donut{display:flex;align-items:center;gap:18px;margin-top:10px} .donut>div{flex:1;min-width:0;font-size:12px}
+.slice{fill:none;stroke-width:14}
+.key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
+.trend{width:100%;height:130px;margin-top:8px;display:block}
+.trend polyline{fill:none;stroke:var(--c1);stroke-width:2;vector-effect:non-scaling-stroke}
+.trend line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.trend .warnline{stroke:var(--warn);stroke-dasharray:4 4}
 .rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px 24px;margin-top:12px}
 </style>
 </head>
@@ -218,8 +240,9 @@ ${activity(days, now)}
 ${projects(chats)}
 </div>
 ${coaching(chats)}
+${charts({ days }, chats, limits, now)}
 <section class="card list"><div class="head"><h3>Recent chats</h3>
-<span class="muted">${plural(chats.length, 'chat')} recorded · ${blocked} blocked · ${plural(usage.total || 0, 'turn')} in total</span></div>
+<span class="muted">${plural(chats.length, 'chat')} recorded · ${blocked} blocked · ${plural(allTurns, 'turn')} in total</span></div>
 <div class="scroll"><table>
 <tr><th>Project</th><th>Tool</th><th>Turns</th><th class="num">Tokens</th><th class="num">Cost</th><th>Status</th></tr>
 ${table}
@@ -227,6 +250,8 @@ ${table}
 <section class="card list"><h3>Limits and warnings</h3><div class="rules">
 ${rule('Turns per chat', limits.limit, limits.limit, 'Blocks further prompts in that chat.')}
 ${rule('Warn at turn', limits.warnAt, limits.warnAt, 'Warns and asks for a handoff summary.')}
+${rule('Context warning', limits.contextWarn, `${short(limits.contextWarn)} tokens`, 'Warns once. Claude Code only.')}
+${rule('Cold cache check', limits.cacheWarn ? 1 : 0, 'On', 'Stops one prompt after the cache expires. Claude Code only.')}
 ${rule('Tokens per chat', limits.tokenLimit, short(limits.tokenLimit), 'Optional budget, off unless you set it. Claude Code only.')}
 ${rule('Cost per chat', limits.costLimit, `$${limits.costLimit}`, 'Optional budget, off unless you set it. Claude Code only.')}
 ${rule('Daily warning', limits.dailyWarn, `${limits.dailyWarn} turns`, 'Warns only.')}

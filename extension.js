@@ -12,7 +12,7 @@ const USAGE = path.join(HOME_DIR, 'usage.json');
 const SESSIONS = path.join(HOME_DIR, 'sessions.json');
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
 const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications',
-  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach'];
+  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'cacheWarn'];
 
 const settings = () => vscode.workspace.getConfiguration('turnkeeper');
 const installed = () => fs.existsSync(COPILOT) && fs.existsSync(SCRIPT);
@@ -72,7 +72,8 @@ function saveConfig(extensionId) {
 function runScript(context, flag) {
   const script = path.join(context.extensionPath, 'turn_limit.py');
   return new Promise((resolve, reject) => {
-    execFile('python3', [script, flag], (error, stdout, stderr) =>
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+    execFile(python, ['-X', 'utf8', script, flag], (error, stdout, stderr) =>
       error ? reject(new Error(stderr || error.message)) : resolve(stdout.trim()));
   });
 }
@@ -259,13 +260,18 @@ function activate(context) {
   context.subscriptions.push({ dispose: () => { fs.unwatchFile(USAGE, refresh); fs.unwatchFile(SESSIONS, changed); clearInterval(timer); } });
   refresh();
 
+  // Show chats from before TurnKeeper too. Chats already measured are skipped.
+  const importHistory = () => run('--import');
+
   if (installed()) {
     // Keep the installed script in step with the extension version.
     const bundled = fs.readFileSync(path.join(context.extensionPath, 'turn_limit.py'), 'utf8');
-    if (fs.readFileSync(SCRIPT, 'utf8') !== bundled) run('--install');
+    if (fs.readFileSync(SCRIPT, 'utf8') !== bundled) run('--install').then(importHistory);
+    else importHistory();
   } else if (settings().get('autoInstallHooks')) {
     run('--install').then(async (result) => {
       if (result === undefined) return;
+      await importHistory();
       const choice = await vscode.window.showInformationMessage(
         'TurnKeeper added its hooks to your Claude Code and Copilot user settings. Start a new chat to use them.',
         'Remove Hooks');

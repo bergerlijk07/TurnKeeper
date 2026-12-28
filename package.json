@@ -121,8 +121,29 @@
         }
       },
       {
-        "title": "2. Chat budget (Claude Code only)",
+        "title": "2. Context and cache (Claude Code only)",
         "order": 2,
+        "properties": {
+          "turnkeeper.contextWarn": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 150000,
+            "scope": "application",
+            "markdownDescription": "Suggest `/compact` or a new chat once a chat's context reaches this many tokens. Default `150000`; `0` is off.",
+            "order": 0
+          },
+          "turnkeeper.cacheWarn": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead.",
+            "order": 1
+          }
+        }
+      },
+      {
+        "title": "3. Chat budget (Claude Code only)",
+        "order": 3,
         "properties": {
           "turnkeeper.tokenLimit": {
             "type": "integer",
@@ -143,8 +164,8 @@
         }
       },
       {
-        "title": "3. Usage warnings (these never block)",
-        "order": 3,
+        "title": "4. Usage warnings (these never block)",
+        "order": 4,
         "properties": {
           "turnkeeper.dailyWarn": {
             "type": "integer",
@@ -172,8 +193,8 @@
         }
       },
       {
-        "title": "4. Tips and privacy",
-        "order": 4,
+        "title": "5. Tips and privacy",
+        "order": 5,
         "properties": {
           "turnkeeper.topicNudge": {
             "type": "boolean",

@@ -50,3 +50,52 @@ Exit: a new user can install and use it from the README alone.
 | Hook formats change | Checks silently stop | Tests, and retest after updates |
 | Prompt text saved in projects | Privacy concern | Disclose; add the off setting |
 | Name already taken | Upload rejected | Have a second name ready |
+
+## Feature roadmap (after PR #4)
+Claude Code only unless said otherwise. A new setting goes in `build.py` (`groups`) and in
+`KEYS` in `extension.js`. Each step is one pull request with tests and a README update.
+
+### Step 1: Context and cold cache warnings
+- [x] `transcript_usage()`: also return the last main-chat request's context size, its time, and
+      whether it used the 5-minute or 1-hour cache.
+- [x] Setting `contextWarn` (default 150000, `0` is off). Past it, suggest `/compact` or a new chat.
+      Warn again only after `/compact` has brought the context back under it.
+- [x] Setting `cacheWarn` (default on). If the cache has expired and the context is large, stop the
+      prompt once, show the estimated cost to rebuild, and let the same prompt through when resent.
+- [x] Tests: under and over the threshold, both cache lifetimes, resend, setting off.
+Done when: both warnings show in a real VS Code chat, not only in tests.
+
+### Step 2: 5-hour and weekly limit percentages
+- [x] Checked 2026-12-28: public issue reports say the panel does not display a status line.
+- [ ] First check that the VS Code chat panel runs a status line. If it does not, decide between
+      terminal-only support and dropping this step.
+- [ ] If it does: record `rate_limits`, keeping any status line the user already has. Remove Hooks
+      restores it.
+- [ ] Show both percentages in the status bar and dashboard. Warn and write a handoff at a setting.
+- [ ] Missing fields show nothing. Check what Team and Enterprise plans send.
+Done when: the numbers match `/usage`.
+
+### Step 3: Windows and release basics
+- [x] Hook command that works without `$HOME` or `python3` on Windows.
+- [x] File locking on Windows (today it is skipped). Check paths and handoff files.
+- [x] Tests on macOS, Linux and Windows in GitHub Actions.
+- [x] CHANGELOG.
+- [ ] LICENSE, icon and Marketplace listing (Phases 3 to 5 above).
+Done when: a clean install works on all three systems.
+
+### Step 4: Personal extras
+- [x] Coaching trends: this week against last week.
+- [ ] Copilot credits: first find out whether hooks or local files expose token counts.
+
+Dashboard graphs were added alongside these steps.
+
+### Step 5: Enterprise (start when a company is interested)
+- [ ] Admin policy file, deployed by device management, that overrides and locks user settings.
+- [ ] Opt-in OpenTelemetry export of coaching numbers, tagged by team, with no prompt text.
+- [ ] Project budgets.
+- [ ] Mode that saves no prompts, replies or handoffs, plus broader secret patterns.
+- [ ] Check how managed Copilot settings affect Claude hooks in VS Code.
+
+### Open questions
+- Does the VS Code chat panel display hook messages (`systemMessage`)? Step 1 depends on it.
+- Should the cold cache warning stop the prompt, or only tell you after it is sent?

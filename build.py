@@ -29,16 +29,20 @@ groups = {
         "limit": number(25, "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude and Copilot publish no per-chat turn limit, so this is your own choice."),
         "warnAt": number(15, "**Warn at this turn** and write a handoff summary. Keep it below the limit. Default `15`; `0` is off."),
     },
-    "2. Chat budget (Claude Code only)": {
+    "2. Context and cache (Claude Code only)": {
+        "contextWarn": number(150000, "Suggest `/compact` or a new chat once a chat's context reaches this many tokens. Default `150000`; `0` is off."),
+        "cacheWarn": boolean("After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead."),
+    },
+    "3. Chat budget (Claude Code only)": {
         "tokenLimit": number(0, "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off."),
         "costLimit": amount,
     },
-    "3. Usage warnings (these never block)": {
+    "4. Usage warnings (these never block)": {
         "dailyWarn": number(50, "Warn at this many turns in one day, across all chats. Default `50`; `0` is off."),
         "totalWarn": number(500, "Warn at this many turns in total. Default `500`; `0` is off."),
         "notifications": boolean("Show macOS pop-ups for these warnings."),
     },
-    "4. Tips and privacy": {
+    "5. Tips and privacy": {
         "topicNudge": boolean("Suggest a new chat when a prompt looks unrelated to the chat so far."),
         "promptCoach": boolean("Stop a vague prompt such as 'do the above' once, without counting it."),
         "savePrompts": boolean("Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."),
@@ -96,6 +100,7 @@ out = here / f"{package['name']}-{package['version']}.vsix"
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     z.writestr("[Content_Types].xml", types)
-    for name in ["package.json", "extension.js", "dashboard.js", "coach.js", "turn_limit.py", "README.md"]:
+    for name in ["package.json", "extension.js", "dashboard.js", "charts.js", "coach.js", "turn_limit.py",
+                 "README.md", "CHANGELOG.md"]:
         z.write(here / name, f"extension/{name}")
 print("Built", out)
