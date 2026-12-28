@@ -77,88 +77,127 @@
         "category": "TurnKeeper"
       }
     ],
-    "configuration": {
-      "title": "TurnKeeper",
-      "properties": {
-        "turnkeeper.enabled": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "markdownDescription": "Run the checks."
-        },
-        "turnkeeper.autoInstallHooks": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "markdownDescription": "Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings."
-        },
-        "turnkeeper.warnAt": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 15,
-          "scope": "application",
-          "markdownDescription": "Turn in a chat at which to warn and write a handoff. `0` is off."
-        },
-        "turnkeeper.limit": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 25,
-          "scope": "application",
-          "markdownDescription": "Most turns allowed in one chat. `0` is no limit."
-        },
-        "turnkeeper.dailyWarn": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 50,
-          "scope": "application",
-          "markdownDescription": "Warn at this many turns in a day. `0` is off."
-        },
-        "turnkeeper.totalWarn": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 500,
-          "scope": "application",
-          "markdownDescription": "Warn at this many turns in total. `0` is off."
-        },
-        "turnkeeper.notifications": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "markdownDescription": "Show macOS pop-ups for usage warnings."
-        },
-        "turnkeeper.tokenLimit": {
-          "type": "integer",
-          "minimum": 0,
-          "default": 0,
-          "scope": "application",
-          "markdownDescription": "Most tokens one Claude Code chat may use, counting cached input. `0` is off."
-        },
-        "turnkeeper.costLimit": {
-          "type": "number",
-          "minimum": 0,
-          "default": 0,
-          "scope": "application",
-          "markdownDescription": "Most estimated US dollars one Claude Code chat may use. `0` is off."
-        },
-        "turnkeeper.savePrompts": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "markdownDescription": "Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."
-        },
-        "turnkeeper.topicNudge": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "markdownDescription": "Suggest a new chat when a prompt looks unrelated to the chat so far."
-        },
-        "turnkeeper.promptCoach": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "markdownDescription": "Stop a vague prompt such as 'do the above' once, without counting it."
+    "configuration": [
+      {
+        "title": "General",
+        "order": 0,
+        "properties": {
+          "turnkeeper.enabled": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Turn all TurnKeeper checks on or off.",
+            "order": 0
+          },
+          "turnkeeper.autoInstallHooks": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings.",
+            "order": 1
+          }
+        }
+      },
+      {
+        "title": "1. Chat length",
+        "order": 1,
+        "properties": {
+          "turnkeeper.limit": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 25,
+            "scope": "application",
+            "markdownDescription": "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude and Copilot publish no per-chat turn limit, so this is your own choice.",
+            "order": 0
+          },
+          "turnkeeper.warnAt": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 15,
+            "scope": "application",
+            "markdownDescription": "**Warn at this turn** and write a handoff summary. Keep it below the limit. Default `15`; `0` is off.",
+            "order": 1
+          }
+        }
+      },
+      {
+        "title": "2. Chat budget (Claude Code only)",
+        "order": 2,
+        "properties": {
+          "turnkeeper.tokenLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "scope": "application",
+            "markdownDescription": "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off.",
+            "order": 0
+          },
+          "turnkeeper.costLimit": {
+            "type": "number",
+            "minimum": 0,
+            "default": 0,
+            "scope": "application",
+            "markdownDescription": "Stop a chat once its estimated cost reaches this many US dollars. `0` (default) is off.",
+            "order": 1
+          }
+        }
+      },
+      {
+        "title": "3. Usage warnings (these never block)",
+        "order": 3,
+        "properties": {
+          "turnkeeper.dailyWarn": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 50,
+            "scope": "application",
+            "markdownDescription": "Warn at this many turns in one day, across all chats. Default `50`; `0` is off.",
+            "order": 0
+          },
+          "turnkeeper.totalWarn": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 500,
+            "scope": "application",
+            "markdownDescription": "Warn at this many turns in total. Default `500`; `0` is off.",
+            "order": 1
+          },
+          "turnkeeper.notifications": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Show macOS pop-ups for these warnings.",
+            "order": 2
+          }
+        }
+      },
+      {
+        "title": "4. Tips and privacy",
+        "order": 4,
+        "properties": {
+          "turnkeeper.topicNudge": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Suggest a new chat when a prompt looks unrelated to the chat so far.",
+            "order": 0
+          },
+          "turnkeeper.promptCoach": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Stop a vague prompt such as 'do the above' once, without counting it.",
+            "order": 1
+          },
+          "turnkeeper.savePrompts": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks.",
+            "order": 2
+          }
         }
       }
-    }
+    ]
   }
 }

@@ -7,12 +7,49 @@ from pathlib import Path
 
 here = Path(__file__).parent
 publisher = sys.argv[1] if len(sys.argv) > 1 else "local"  # your Marketplace publisher ID
-number = lambda default, text: {"type": "integer", "minimum": 0, "default": default,
-                                "scope": "application", "markdownDescription": text}
-boolean = lambda text: {"type": "boolean", "default": True, "scope": "application",
-                        "markdownDescription": text}
+def number(default, text):
+    return {"type": "integer", "minimum": 0, "default": default, "scope": "application",
+            "markdownDescription": text}
+
+
+def boolean(text):
+    return {"type": "boolean", "default": True, "scope": "application", "markdownDescription": text}
+
+
 amount = {"type": "number", "minimum": 0, "default": 0, "scope": "application",
-          "markdownDescription": "Most estimated US dollars one Claude Code chat may use. `0` is off."}
+          "markdownDescription": "Stop a chat once its estimated cost reaches this many US dollars. `0` (default) is off."}
+
+# The Settings page shows these groups, and the settings in them, in this order.
+groups = {
+    "General": {
+        "enabled": boolean("Turn all TurnKeeper checks on or off."),
+        "autoInstallHooks": boolean("Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings."),
+    },
+    "1. Chat length": {
+        "limit": number(25, "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude and Copilot publish no per-chat turn limit, so this is your own choice."),
+        "warnAt": number(15, "**Warn at this turn** and write a handoff summary. Keep it below the limit. Default `15`; `0` is off."),
+    },
+    "2. Chat budget (Claude Code only)": {
+        "tokenLimit": number(0, "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off."),
+        "costLimit": amount,
+    },
+    "3. Usage warnings (these never block)": {
+        "dailyWarn": number(50, "Warn at this many turns in one day, across all chats. Default `50`; `0` is off."),
+        "totalWarn": number(500, "Warn at this many turns in total. Default `500`; `0` is off."),
+        "notifications": boolean("Show macOS pop-ups for these warnings."),
+    },
+    "4. Tips and privacy": {
+        "topicNudge": boolean("Suggest a new chat when a prompt looks unrelated to the chat so far."),
+        "promptCoach": boolean("Stop a vague prompt such as 'do the above' once, without counting it."),
+        "savePrompts": boolean("Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."),
+    },
+}
+configuration = [
+    {"title": title, "order": index,
+     "properties": {f"turnkeeper.{key}": {**value, "order": position}
+                    for position, (key, value) in enumerate(entries.items())}}
+    for index, (title, entries) in enumerate(groups.items())
+]
 commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage": "Show Usage",
             "dashboard": "Dashboard",
             "openHandoff": "Open Latest Handoff", "continueChat": "Continue in New Chat",
@@ -28,20 +65,7 @@ package = {
     "contributes": {
         "commands": [{"command": f"turnkeeper.{k}", "title": v, "category": "TurnKeeper"}
                      for k, v in commands.items()],
-        "configuration": {"title": "TurnKeeper", "properties": {
-            "turnkeeper.enabled": boolean("Run the checks."),
-            "turnkeeper.autoInstallHooks": boolean("Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings."),
-            "turnkeeper.warnAt": number(15, "Turn in a chat at which to warn and write a handoff. `0` is off."),
-            "turnkeeper.limit": number(25, "Most turns allowed in one chat. `0` is no limit."),
-            "turnkeeper.dailyWarn": number(50, "Warn at this many turns in a day. `0` is off."),
-            "turnkeeper.totalWarn": number(500, "Warn at this many turns in total. `0` is off."),
-            "turnkeeper.notifications": boolean("Show macOS pop-ups for usage warnings."),
-            "turnkeeper.tokenLimit": number(0, "Most tokens one Claude Code chat may use, counting cached input. `0` is off."),
-            "turnkeeper.costLimit": amount,
-            "turnkeeper.savePrompts": boolean("Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."),
-            "turnkeeper.topicNudge": boolean("Suggest a new chat when a prompt looks unrelated to the chat so far."),
-            "turnkeeper.promptCoach": boolean("Stop a vague prompt such as 'do the above' once, without counting it."),
-        }},
+        "configuration": configuration,
     },
 }
 (here / "package.json").write_text(json.dumps(package, indent=2) + "\n")
