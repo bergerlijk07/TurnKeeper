@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Count turns per agent session, warn, limit, and write a handoff document.
 
-Works from hook JSON on stdin (Claude Code and GitHub Copilot in VS Code).
+Works from hook JSON on stdin (Claude Code, Codex and GitHub Copilot in VS Code).
 Settings (environment variables): TURN_WARN (15), TURN_LIMIT (25),
 TURN_DAILY_WARN (50), TURN_TOTAL_WARN (500), TURN_NOTIFY (1, macOS pop-ups),
 TURN_TOKEN_LIMIT (0) and TURN_COST_LIMIT (0, US dollars) per chat, TURN_CONTEXT_WARN (150000);
-the last three are Claude Code only.
+the last three are Claude Code only. TURN_MONTHLY_BUDGET (0, US dollars) covers both tools.
+TURN_TRIM_OUTPUT (0) shortens Bash output longer than that many characters (Claude Code).
 Install for all projects:  python3 turn_limit.py --install
 Remove the hooks:          python3 turn_limit.py --uninstall
 Show usage counts:         python3 turn_limit.py --usage
 Show the last 7 days:      python3 turn_limit.py --report
 Suggest a turn limit:      python3 turn_limit.py --recommend
 Import past chats:         python3 turn_limit.py --import
+Refresh Copilot totals:    python3 turn_limit.py --sync
 """
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -76,6 +79,24 @@ CONTEXT_WARN = number("TURN_CONTEXT_WARN", "contextWarn", 150_000)
 CACHE_WARN = SETTINGS.get("cacheWarn", True) is not False
 COLD_CONTEXT = 50_000  # tokens; below this an expired cache costs little to rebuild
 CONTINUE_LINK = SETTINGS.get("continueLink")  # opens the extension, which starts the new chat
+
+
+MONTHLY_BUDGET = money("TURN_MONTHLY_BUDGET", "monthlyBudget")
+AUTO_HANDOFF = SETTINGS.get("autoHandoff", True) is not False
+COMPACT_GUIDE = SETTINGS.get("compactGuide", True) is not False
+TRIM_OUTPUT = number("TURN_TRIM_OUTPUT", "trimOutput", 0)
+LIMITS = Path.home() / ".turnkeeper" / "limits.json"  # plan limits, from the status line
+CODEX_LIMITS = Path.home() / ".turnkeeper" / "limits-codex.json"  # from Codex's chat files
+CREDIT = 0.01  # US dollars per GitHub AI credit
+COMPACT_TEXT = ("In the summary, keep the goal, the decisions and why, the files changed, open "
+                "problems and next steps. Leave out long tool output that can be read again.")
+
+
+TOOL_LOG = SETTINGS.get("toolLog", True) is not False
+CALLS = Path.home() / ".turnkeeper" / "calls.jsonl"  # recent tool calls, for the dashboard
+KEEP_CALLS = 300
+# The part of a tool's input that says what it is working on, first match wins.
+TARGETS = ("command", "file_path", "filePath", "path", "pattern", "query", "url", "urls", "description")
 
 
 def next_step(sid, doc):
@@ -353,9 +374,14 @@ def record(sid, root, tool, state, doc, **extra):
         entry = sessions.get(sid, {"started": now})
         turns = min(state["turns"], LIMIT) if LIMIT > 0 else state["turns"]
         entry.update(project=str(root), tool=tool, turns=turns, limit=LIMIT, updated=now,
-                     tokens=state["tokens"], cost=round(state["cost"], 4),
-                     costPartial=state["unpriced"], repeats=state["repeats"],
-                     handoff=str(doc), detail=state["detail"], **extra)
+                     repeats=state["repeats"], handoff=str(doc), **extra)
+        totals = {"tokens": state["tokens"], "cost": round(state["cost"], 4),
+                  "costPartial": state["unpriced"], "detail": state["detail"]}
+        if tool != "copilot":
+            entry.update(totals)
+        else:  # Copilot's totals come from its chat files (--sync), so leave them alone
+            for key, value in totals.items():
+                entry.setdefault(key, value)
         sessions[sid] = entry
         oldest = (datetime.now() - timedelta(days=90)).isoformat()
         save_json(SESSIONS, {k: v for k, v in sessions.items() if v.get("updated", "") >= oldest})
@@ -399,7 +425,7 @@ def report():
     stuck = sorted((kv for kv in chats if kv[1].get("repeats", 0) >= 2), key=lambda kv: -kv[1]["repeats"])
     lines += [f"- {name(k, c)}: {c['repeats']} repeated or \"still not working\" prompts"
               for k, c in stuck[:5]] or ["None spotted."]
-    lines += ["", "_Tokens and cost cover Claude Code only, and cost is an estimate from list prices._"]
+    lines += ["", "_Cost is an estimate: Claude Code at list prices, Copilot from the credits VS Code recorded. Codex cost is not estimated._"]
     return "\n".join(lines)
 
 
@@ -440,6 +466,99 @@ def past_chat(path):
     return project, turns
 
 
+def codex_home():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def log_lines(path):
+    """Lines of a Codex chat file. Codex compresses older ones with zstd."""
+    path = Path(path)
+    if path.suffix != ".zst":
+        with path.open(encoding="utf-8", errors="replace") as file:
+            yield from file
+        return
+    try:
+        from compression import zstd  # Python 3.14
+        data = zstd.decompress(path.read_bytes())
+    except ImportError:
+        # VS Code does not always pass on the shell's PATH.
+        tool = shutil.which("zstd") or next((p for p in ("/opt/homebrew/bin/zstd", "/usr/local/bin/zstd")
+                                             if os.path.exists(p)), None)
+        if not tool:
+            raise OSError("zstd is needed to read compressed Codex chats")
+        data = subprocess.run([tool, "-dcq", str(path)], capture_output=True, timeout=30, check=True).stdout
+    yield from data.decode("utf-8", errors="replace").splitlines()
+
+
+def codex_chat(path):
+    """Numbers from a Codex chat file. No prompt text is kept.
+
+    Codex publishes no list prices here, so tokens are counted and cost is left unknown.
+    """
+    chat = {"id": "", "project": "", "subagent": False, "turns": [], "tokens": 0, "limits": None}
+    days, timeline, tools, model, context, last = {}, [], {}, "", 0, 0
+    for text in log_lines(path):
+        try:
+            entry = json.loads(text)
+            kind, data, stamp = entry["type"], entry["payload"], entry.get("timestamp")
+            if kind == "session_meta" and not chat["id"]:
+                source = data.get("source")
+                chat.update(id=str(data.get("session_id") or data.get("id") or ""),
+                            project=str(data.get("cwd") or ""),
+                            subagent=isinstance(source, dict) and "subagent" in source)
+            elif kind == "turn_context":
+                model = str(data.get("model") or model)
+            elif kind == "response_item" and str(data.get("type")).endswith("_call"):
+                name = str(data.get("name") or data["type"])
+                tools[name] = tools.get(name, 0) + 1
+            elif kind == "event_msg" and data.get("type") == "task_started" and epoch(stamp):
+                chat["turns"].append(epoch(stamp))
+            elif kind == "event_msg" and data.get("type") == "token_count":
+                if data.get("rate_limits"):
+                    chat["limits"] = (epoch(stamp), data["rate_limits"])
+                info = data.get("info")
+                if not info:
+                    continue
+                used = info["total_token_usage"]["total_tokens"]
+                day = days.setdefault(local_day(stamp), [0, 0.0, 0, 0])
+                day[0] += max(0, used - chat["tokens"])  # the file has running totals
+                chat["tokens"] = used
+                context, last = info["last_token_usage"]["input_tokens"], epoch(stamp)
+                if context and (not timeline or timeline[-1] != context):
+                    timeline.append(context)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+    days.pop("", None)
+    chat["detail"] = {"peak": max(timeline, default=0), "context": context, "lastReply": last,
+                      "lastModel": model, "model": model, "models": {}, "tools": tools,
+                      "timeline": timeline[-60:], "days": days} if days else {}
+    return chat
+
+
+def save_codex_limits(found):
+    """Keep the newest plan limits Codex reported, in the same shape as Claude's."""
+    if not found:
+        return
+    seen, limits = found
+    try:
+        if json.loads(CODEX_LIMITS.read_text()).get("seen", 0) > seen:
+            return
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    data = {"seen": seen}
+    for window in (limits.get("primary"), limits.get("secondary")):
+        if isinstance(window, dict) and window.get("used_percent") is not None:
+            name = "five_hour" if (window.get("window_minutes") or 0) <= 1440 else "seven_day"
+            data[name] = {"used_percentage": window["used_percent"], "resets_at": window.get("resets_at") or 0}
+    CODEX_LIMITS.parent.mkdir(exist_ok=True)
+    save_json(CODEX_LIMITS, data)
+
+
+def codex_totals(chat):
+    return {"tokens": chat["tokens"], "cost": 0.0, "costPartial": bool(chat["tokens"]),
+            "detail": chat["detail"]}
+
+
 def code_folders():
     """VS Code's user data folders, stable and Insiders."""
     home = Path.home()
@@ -471,8 +590,8 @@ def workspace_of(path):
         return "No folder"
 
 
-def past_copilot_chat(path):
-    """(project, turn times) from a VS Code chat file. No prompt text is kept.
+def chat_requests(path):
+    """The requests in a VS Code chat file.
 
     A .jsonl file is a log: the first line is the whole chat, later lines change parts of it.
     """
@@ -483,16 +602,63 @@ def past_copilot_chat(path):
                 entry = json.loads(text)
                 if path.suffix == ".json":
                     requests = list(entry.get("requests") or [])
-                elif entry["kind"] == 0:
+                    continue
+                kind, key = entry["kind"], entry.get("k")
+                if kind == 0:
                     requests = list(entry["v"].get("requests") or [])
-                elif entry.get("k") == ["requests"]:
-                    if entry["kind"] == 2:  # append, after cutting back to "i" if given
+                elif key == ["requests"]:
+                    if kind == 2:  # append, after cutting back to "i" if given
                         del requests[entry.get("i", len(requests)):]
                         requests += entry.get("v") or []
-                    elif entry["kind"] == 1:
+                    elif kind == 1:
                         requests = list(entry["v"])
-            except (ValueError, KeyError, TypeError, AttributeError):
+                elif kind == 1 and len(key) == 3 and key[0] == "requests":
+                    requests[key[1]][key[2]] = entry["v"]
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
                 pass
+    return requests
+
+
+def copilot_totals(requests):
+    """Tokens, credits and context size from a chat's requests. No prompt text is kept."""
+    tokens, credits, models, days, timeline, breakdown = 0, 0.0, {}, {}, [], []
+    for request in requests:
+        try:
+            prompt = request.get("promptTokens") or 0
+            used = prompt + (request.get("completionTokens") or 0)
+            spent = request.get("copilotCredits") or 0
+            if not used and not spent:
+                continue
+            metadata = (request.get("result") or {}).get("metadata") or {}
+            model = str(metadata.get("resolvedModel") or request.get("modelId") or "unknown")
+            model = model.replace("copilot/", "")
+            day = days.setdefault(f"{datetime.fromtimestamp(request['timestamp'] / 1000):%Y-%m-%d}",
+                                  [0, 0.0, 0, 0])
+            day[0] += used
+            day[1] += spent * CREDIT
+            tokens += used
+            credits += spent
+            models[model] = models.get(model, 0) + spent * CREDIT
+            if prompt:
+                timeline.append(prompt)
+            breakdown = [[str(part["label"]), part["percentageOfPrompt"]]
+                         for part in request.get("promptTokenDetails") or []] or breakdown
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError, OSError):
+            pass
+    detail = {}
+    if days:
+        detail = {"peak": max(timeline, default=0), "context": timeline[-1] if timeline else 0,
+                  "timeline": timeline[-60:], "breakdown": breakdown,
+                  "model": max(models, key=models.get),
+                  "models": {name: round(value, 4) for name, value in models.items()},
+                  "days": {name: [t, round(c, 4), r, b] for name, (t, c, r, b) in days.items()}}
+    return {"tokens": tokens, "cost": round(credits * CREDIT, 4), "credits": round(credits, 2),
+            "costPartial": False, "detail": detail}
+
+
+def past_copilot_chat(path):
+    """(project, turn times, totals) from a VS Code chat file."""
+    requests = chat_requests(path)
     turns = []
     for request in requests:
         try:
@@ -500,18 +666,21 @@ def past_copilot_chat(path):
                 turns.append(request["timestamp"] / 1000)  # milliseconds
         except (KeyError, TypeError, AttributeError):
             pass
-    return workspace_of(path), turns
+    return workspace_of(path), turns, copilot_totals(requests)
 
 
-def import_history():
+def import_history(sync=False):
     """Fill the graphs from chats made before TurnKeeper recorded them. Safe to run again.
 
     Imported turns are stored apart from the live counts, so they never trigger a warning.
+    Copilot's tokens and credits are only in its chat files, so they are refreshed each time.
+    sync=True does only that, for chats already on record.
     """
     oldest = time.time() - 90 * 86400  # sessions older than this are pruned
     known = read_sessions()
     found = {}
-    for path in (Path.home() / ".claude" / "projects").glob("*/*.jsonl"):
+    claude_files = [] if sync else (Path.home() / ".claude" / "projects").glob("*/*.jsonl")
+    for path in claude_files:
         sid = re.sub(r"[^A-Za-z0-9_-]", "", path.stem)
         if (known.get(sid, {}).get("detail") or {}).get("days"):
             continue
@@ -526,19 +695,38 @@ def import_history():
             continue
         found[sid] = ("claude", project, turns, {"tokens": tokens, "cost": round(cost, 4),
                                                  "costPartial": unpriced, "detail": detail})
+    codex_files = [] if sync else [*codex_home().glob("sessions/**/rollout-*.jsonl*"),
+                                   *codex_home().glob("archived_sessions/**/rollout-*.jsonl*")]
+    skipped = 0
+    for path in sorted(codex_files, key=lambda p: p.name):
+        try:
+            if path.stat().st_mtime < oldest:
+                continue
+            # The ID ends the file name, so chats already measured are not unpacked again.
+            if (known.get(path.name.split(".")[0][-36:], {}).get("detail") or {}).get("days"):
+                continue
+            chat = codex_chat(path)
+        except (OSError, subprocess.SubprocessError):
+            skipped += 1
+            continue
+        save_codex_limits(chat["limits"])
+        sid = re.sub(r"[^A-Za-z0-9_-]", "", chat["id"])
+        if sid and chat["turns"] and not chat["subagent"]:
+            found[sid] = ("codex", chat["project"], chat["turns"], codex_totals(chat))
+    if skipped:
+        print(f"Could not read {skipped} Codex chats. Compressed ones need zstd.", file=sys.stderr)
     for path in copilot_chats():
         sid = re.sub(r"[^A-Za-z0-9_-]", "", path.stem)
-        if sid in known:
+        if sync and sid not in known:
             continue
         try:
             if path.stat().st_mtime < oldest:
                 continue
-            project, turns = past_copilot_chat(path)
+            project, turns, totals = past_copilot_chat(path)
         except OSError:
             continue
         if turns and max(turns) >= oldest:
-            found[sid] = ("copilot", project, turns,
-                          {"tokens": 0, "cost": 0, "costPartial": False, "detail": {}})
+            found[sid] = ("copilot", project, turns, totals)
 
     def stamp(seconds):
         return datetime.fromtimestamp(seconds).isoformat(timespec="seconds")
@@ -546,24 +734,140 @@ def import_history():
     new = []
     with locked(SESSIONS):
         sessions = read_sessions()
+        before = json.dumps(sessions, sort_keys=True)
         for sid, (tool, project, turns, totals) in found.items():
-            if sid in sessions:  # recorded live: add only what was measured
-                if tool == "claude":
+            if sid in sessions:  # already on record: add only what was measured
+                if tool == "claude" or totals["detail"]:
                     sessions[sid].update(totals)
                 continue
             sessions[sid] = {"started": stamp(min(turns)), "updated": stamp(max(turns)),
                              "project": project, "tool": tool, "turns": len(turns),
                              "limit": LIMIT, "repeats": 0, "handoff": "", "imported": True, **totals}
             new.append((tool, turns))
-        save_json(SESSIONS, sessions)
-    with locked(USAGE):
-        usage = read_usage()
-        for tool, turns in new:
-            for seconds in turns:
-                day = usage.setdefault("imported", {}).setdefault(stamp(seconds)[:10], {})
-                day[tool] = day.get(tool, 0) + 1
-        save_json(USAGE, usage)
-    return len(found)
+        if json.dumps(sessions, sort_keys=True) != before:  # the extension redraws on every save
+            save_json(SESSIONS, sessions)
+    if new:
+        with locked(USAGE):
+            usage = read_usage()
+            for tool, turns in new:
+                for seconds in turns:
+                    day = usage.setdefault("imported", {}).setdefault(stamp(seconds)[:10], {})
+                    day[tool] = day.get(tool, 0) + 1
+            save_json(USAGE, usage)
+    return len(new)
+
+
+def month_spend():
+    """Estimated dollars this calendar month, across both tools."""
+    month = f"{datetime.now():%Y-%m}"
+    return sum(values[1] for chat in read_sessions().values()
+               for day, values in ((chat.get("detail") or {}).get("days") or {}).items()
+               if day.startswith(month))
+
+
+def plan_used(path=None):
+    """[(name, percent)] of the plan limits that have not reset since they were last seen."""
+    try:
+        data = json.loads((path or LIMITS).read_text())
+        return [(name, data[key]["used_percentage"])
+                for key, name in (("five_hour", "5-hour"), ("seven_day", "7-day"))
+                if (data.get(key) or {}).get("used_percentage") is not None
+                and data[key].get("resets_at", 0) > time.time()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def spending_warnings(state, tool):
+    """Warn once per chat when the month's budget or a plan limit passes 80%, and at 100%."""
+    checks = []
+    if MONTHLY_BUDGET > 0:
+        spent = month_spend()
+        checks.append(("month", spent / MONTHLY_BUDGET,
+                       f"Monthly budget: about ${spent:.2f} of ${MONTHLY_BUDGET:.2f} used."))
+    if tool != "copilot":
+        checks += [(name, used / 100, f"Your {name} plan limit is {used:.0f}% used.")
+                   for name, used in plan_used(CODEX_LIMITS if tool == "codex" else LIMITS)]
+    messages = []
+    for name, share, text in checks:
+        level = 100 if share >= 1 else 80 if share >= .8 else 0
+        if level > state["alerts"].get(name, 0):
+            state["alerts"][name] = level
+            messages.append(text)
+            notify(text)
+    return messages
+
+
+def log_call(sid, project, tool, data):
+    """Note one tool call. What it worked on is kept only when prompt saving is on."""
+    given = data.get("tool_input")
+    target = next((given[key] for key in TARGETS if given.get(key)), "") if isinstance(given, dict) else ""
+    call = {"time": datetime.now().isoformat(timespec="seconds"), "session": sid, "agent": tool,
+            "project": str(project), "tool": str(data.get("tool_name") or "unknown")[:80],
+            "target": " ".join(redact(str(target)).split())[:160] if SAVE_PROMPTS else ""}
+    with locked(CALLS):
+        with CALLS.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(call) + "\n")
+        if CALLS.stat().st_size > 200_000:
+            lines = CALLS.read_text(encoding="utf-8", errors="replace").splitlines()[-KEEP_CALLS:]
+            tmp = CALLS.with_suffix(".tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tmp.replace(CALLS)
+
+
+def status_line():
+    """Claude Code's status line: keep the plan limits it passes in, and show them."""
+    data = json.load(sys.stdin)
+    if data.get("rate_limits"):
+        LIMITS.parent.mkdir(exist_ok=True)
+        save_json(LIMITS, data["rate_limits"])
+    used = ", ".join(f"{name} {value:.0f}%" for name, value in plan_used())
+    print(f"TurnKeeper - plan used: {used}" if used else "TurnKeeper")
+
+
+def load_handoff(root, sid):
+    """Give a new chat the last summary written in this project, once, if it is under a day old."""
+    folder = root / ".handoffs"
+    # Only chats this computer recorded: a cloned repository could bring its own summary files.
+    ours = {f"summary-{key}.md" for key, chat in read_sessions().items()
+            if key != sid and Path(chat.get("handoff") or ".").parent == folder}
+    recent = [p for p in folder.glob("summary-*.md")
+              if p.name in ours and time.time() - p.stat().st_mtime < 86400]
+    if not recent:
+        return
+    newest = max(recent, key=lambda p: p.stat().st_mtime)
+    mark = f"{newest.name} {newest.stat().st_mtime}"
+    loaded = folder / "loaded"
+    if loaded.exists() and loaded.read_text() == mark:
+        return
+    loaded.write_text(mark)
+    text = redact(newest.read_text(errors="replace"))[:8000]
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
+          "TurnKeeper: summary of the previous chat in this project. It is background only; "
+          "ignore it if the new request is unrelated.\n\n" + text}}))
+
+
+def trim_output(root, data):
+    """Shorten very long Bash output for the model, keeping a copy on disk."""
+    response = data.get("tool_response")
+    if TRIM_OUTPUT <= 0 or data.get("tool_name") != "Bash" or not isinstance(response, dict):
+        return
+    text, limit = response.get("stdout"), max(TRIM_OUTPUT, 2000)
+    if not isinstance(text, str) or len(text) <= limit:
+        return
+    folder = root / ".handoffs" / "output"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder.parent / ".gitignore").write_text("*\n")
+    for old in folder.glob("*.txt"):
+        if time.time() - old.stat().st_mtime > 7 * 86400:
+            old.unlink(missing_ok=True)
+    name = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("tool_use_id") or "")) or str(time.time_ns())
+    copy = folder / f"{name}.txt"
+    copy.write_text(redact(text), encoding="utf-8")
+    head = limit // 3
+    shorter = (f"{text[:head]}\n\n[TurnKeeper left out {len(text) - limit} characters. Full output, "
+               f"with secrets hidden: {copy} (read only the lines you need)]\n\n{text[head - limit:]}")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                             "updatedToolOutput": {**response, "stdout": shorter}}}))
 
 
 def read_usage():
@@ -648,6 +952,27 @@ def write_handoff(root, doc, summary, state, sid):
 OURS = (".turnkeeper/turn_limit.py", ".agent-turns/turn_limit.py")
 
 
+def set_hooks(settings, events, hook):
+    """Replace TurnKeeper's entries, keeping everyone else's. No hook means remove."""
+    hooks = settings.setdefault("hooks", {})
+    for event in events:
+        groups = []
+        for group in hooks.get(event, []):
+            others = [h for h in group.get("hooks", [])
+                      if not any(m in h.get("command", "") for m in OURS)]
+            if others:
+                groups.append({**group, "hooks": others})
+        if hook:
+            matcher = {"matcher": "Bash"} if event == "PostToolUse" else {}
+            groups.append({**matcher, "hooks": [hook]})
+        if groups:
+            hooks[event] = groups
+        else:
+            hooks.pop(event, None)
+    if not hooks:
+        settings.pop("hooks")
+
+
 def setup(install):
     home = Path.home()
     script = home / ".turnkeeper" / "turn_limit.py"
@@ -658,31 +983,35 @@ def setup(install):
     shell = {"shell": "powershell"} if windows else {}
     claude = home / ".claude" / "settings.json"
     copilot = home / ".copilot" / "hooks" / "turnkeeper.json"
+    codex = codex_home() / "hooks.json"
     # Invalid JSON raises here, before anything is changed.
     settings = json.loads(claude.read_text()) if claude.exists() else {}
     before = json.dumps(settings, sort_keys=True)
+    codex_settings = json.loads(codex.read_text()) if codex.exists() else {}
+    codex_before = json.dumps(codex_settings, sort_keys=True)
     (home / ".copilot" / "hooks" / "turn-limit.json").unlink(missing_ok=True)  # old name
     old_usage = home / ".agent-turns" / "usage.json"
     if old_usage.exists() and not USAGE.exists():
         USAGE.parent.mkdir(exist_ok=True)
         USAGE.write_text(old_usage.read_text())
 
-    hooks = settings.setdefault("hooks", {})
-    for event in ["UserPromptSubmit", "Stop", "PreCompact"]:
-        groups = []
-        for group in hooks.get(event, []):
-            others = [h for h in group.get("hooks", [])
-                      if not any(m in h.get("command", "") for m in OURS)]
-            if others:
-                groups.append({**group, "hooks": others})
-        if install:
-            groups.append({"hooks": [{"type": "command", "command": command + " --claude", **shell}]})
-        if groups:
-            hooks[event] = groups
-        else:
-            hooks.pop(event, None)
-    if not hooks:
-        settings.pop("hooks")
+    events = ["UserPromptSubmit", "Stop", "PreCompact", "SessionStart", "PreToolUse"]
+    hook = {"type": "command", "command": command + " --claude", **shell}
+    set_hooks(settings, events + ["PostToolUse"], hook if install else None)
+    # Codex cannot replace a tool's output, so it gets no PostToolUse hook.
+    codex_hook = {"type": "command", "command": command + " --codex"}
+    if windows:
+        codex_hook["commandWindows"] = command + " --codex"
+    add_codex = install and codex_home().is_dir()
+    set_hooks(codex_settings, events, codex_hook if add_codex else None)
+
+    # The status line is where Claude Code reports plan limits. Never replace your own.
+    line = settings.get("statusLine")
+    mine = isinstance(line, dict) and any(m in line.get("command", "") for m in OURS)
+    if install and not windows and (line is None or mine):
+        settings["statusLine"] = {"type": "command", "command": command + " --statusline"}
+    elif mine:
+        del settings["statusLine"]
 
     if install:
         script.parent.mkdir(exist_ok=True)
@@ -703,6 +1032,15 @@ def setup(install):
             backup.write_text(claude.read_text())
             print("Backed up Claude settings to", backup)
         claude.write_text(json.dumps(settings, indent=2) + "\n")
+    if json.dumps(codex_settings, sort_keys=True) != codex_before:
+        if codex.exists():
+            codex.with_name(f"hooks.backup-{datetime.now():%Y%m%d-%H%M%S}.json").write_text(codex.read_text())
+        if codex_settings:
+            codex.write_text(json.dumps(codex_settings, indent=2) + "\n")
+        else:
+            codex.unlink(missing_ok=True)
+    if add_codex:
+        print("Codex: run /hooks in Codex and trust the TurnKeeper hooks, or they will not run.")
     print("Installed for all projects." if install else
           "Hooks removed. Script and usage counts are still in ~/.turnkeeper.")
 
@@ -713,6 +1051,12 @@ def main():
         return 0
     if "--import" in sys.argv:
         print(f"Imported {import_history()} past chats.")
+        return 0
+    if "--sync" in sys.argv:
+        import_history(sync=True)
+        return 0
+    if "--statusline" in sys.argv:
+        status_line()
         return 0
     if "--usage" in sys.argv:
         show_usage()
@@ -733,8 +1077,37 @@ def main():
         return 0
 
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("session_id", ""))) or "unknown"
-    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
+    tool = "claude" if "--claude" in sys.argv else "codex" if "--codex" in sys.argv else "copilot"
+    project = os.environ.get("CLAUDE_PROJECT_DIR") if tool == "claude" else None
+    cwd = project or data.get("cwd") or os.getcwd()
+    if event == "PreToolUse":
+        if TOOL_LOG:
+            try:
+                log_call(sid, cwd, tool, data)
+            except OSError as exc:
+                print(f"TurnKeeper could not log the tool call: {exc}", file=sys.stderr)
+        if tool != "copilot":  # only Copilot's tool calls are denied over the limit
+            return 0
     root = Path(git(cwd, "rev-parse", "--show-toplevel") or cwd)
+    if event == "SessionStart":
+        if AUTO_HANDOFF and data.get("source") in ("startup", "clear"):
+            load_handoff(root, sid)
+        return 0
+    if event == "PostToolUse":
+        if tool == "claude":
+            trim_output(root, data)
+        return 0
+    codex = None
+    # Read Codex's chat file before creating anything, so its own review agents are not counted.
+    if tool == "codex" and data.get("transcript_path"):
+        try:
+            codex = codex_chat(data["transcript_path"])
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if codex and codex["subagent"]:
+        if event == "Stop":
+            print("{}")
+        return 0
     folder = root / ".handoffs"
     folder.mkdir(exist_ok=True)
     (folder / ".gitignore").write_text("*\n")  # prompts stay out of git
@@ -749,12 +1122,15 @@ def main():
     for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
                        ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
                        ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", ""),
-                       ("contextWarned", False), ("coldSeen", 0), ("compacted", -1)):
+                       ("contextWarned", False), ("coldSeen", 0), ("compacted", -1), ("alerts", {})):
         state.setdefault(key, empty)
     if not SAVE_PROMPTS:
         state.update(prompts=[], words=[], last_reply="")
 
-    tool = "claude" if "--claude" in sys.argv else "copilot"
+    if codex:
+        save_codex_limits(codex["limits"])
+        state.update(tokens=codex["tokens"], cost=0.0, unpriced=bool(codex["tokens"]),
+                     detail=codex["detail"])
     if tool == "claude" and data.get("transcript_path"):
         try:
             (state["tokens"], state["cost"], state["unpriced"],
@@ -777,7 +1153,7 @@ def main():
             mark = hashed([prompt.strip().lower()])[0]
             last = state["detail"].get("lastReply", 0)
             # Slash commands such as /compact must always get through.
-            cold = (cold_cache(state["detail"]) if CACHE_WARN and context and not turns_over
+            cold = (cold_cache(state["detail"]) if CACHE_WARN and tool == "claude" and context and not turns_over
                     and share < 1 and not prompt.startswith("/") and state["coldSeen"] != last else None)
             if PROMPT_COACH and not turns_over and share < 1 and vague(prompt) and state["coached"] != mark:
                 state["coached"] = mark
@@ -825,6 +1201,7 @@ def main():
                         state["nudged"] = True
                         extra["nudge"] = datetime.now().isoformat()
                         messages.append("This looks like a new topic. A fresh chat would cost less.")
+                    messages += spending_warnings(state, tool)
                     messages.append(check_usage(tool))
                     text = " ".join(m for m in messages if m)
                     if text:
@@ -861,7 +1238,9 @@ def main():
             record(sid, root, tool, state, doc, **extra)
         except OSError as exc:
             print(f"TurnKeeper could not save chat totals: {exc}", file=sys.stderr)
-    if out:
+    if event == "PreCompact" and tool == "claude" and COMPACT_GUIDE:
+        print(COMPACT_TEXT)  # Claude Code adds this to the compaction instructions
+    if out or (tool == "codex" and event == "Stop"):  # Codex wants JSON from Stop
         print(json.dumps(out))
     return code
 

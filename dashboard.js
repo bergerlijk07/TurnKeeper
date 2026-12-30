@@ -12,13 +12,15 @@ const folder = (project) => {
   const name = path.basename(String(project || ''));
   return name.startsWith('scratch-') ? 'No folder' : name;
 };
-const money = (value, partial) => `$${(Number(value) || 0).toFixed(2)}${partial ? '+' : ''}`;
+// A cost that is nothing but unknown, as for Codex, shows as a dash.
+const money = (value, partial) => (partial && !Number(value) ? '—'
+  : `$${(Number(value) || 0).toFixed(2)}${partial ? '+' : ''}`);
 const two = (n) => String(n).padStart(2, '0');
 const dayKey = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const daysAgo = (now, n) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - n));
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayName = (key) => `${MONTHS[Number(key.slice(5, 7)) - 1]} ${Number(key.slice(8, 10))}`;
-const TOOLS = { claude: 'Claude Code', copilot: 'Copilot' };
+const TOOLS = { claude: 'Claude Code', copilot: 'Copilot', codex: 'Codex' };
 const total = (tools) => Object.values(tools || {}).reduce((a, b) => a + b, 0);
 
 function when(updated, now) {
@@ -44,7 +46,7 @@ const bar = (used, limit, state) => `<div class="track"><div class="fill ${state
 function hero(chat, limit, now) {
   if (!chat) {
     return '<section class="card hero"><div><h2>No chats yet</h2>'
-      + '<div class="muted">Send a prompt in a Claude Code or Copilot chat and it will show up here.</div></div></section>';
+      + '<div class="muted">Send a prompt in a Claude Code, Codex or Copilot chat and it will show up here.</div></div></section>';
   }
   const used = Number(chat.turns) || 0;
   const [state, word] = level(used, limit, Boolean(chat.blocked));
@@ -59,7 +61,7 @@ function hero(chat, limit, now) {
   const round = 2 * Math.PI * 52;
   const share = limit > 0 ? Math.min(1, state === 'full' ? 1 : used / limit) : 0;
   const facts = [folder(chat.project), TOOLS[chat.tool] || chat.tool, when(chat.updated, now),
-    chat.tokens ? `${short(chat.tokens)} tokens` : '', chat.tokens ? `about ${money(chat.cost, chat.costPartial)}` : ''];
+    chat.tokens ? `${short(chat.tokens)} tokens` : '', chat.tokens && (chat.cost || !chat.costPartial) ? `about ${money(chat.cost, chat.costPartial)}` : ''];
   return `<section class="card hero ${state}">
 <svg viewBox="0 0 120 120" width="128" height="128" role="img" aria-label="${used}${limit > 0 ? ` of ${limit}` : ''} turns used">
 <circle class="rail" cx="60" cy="60" r="52"/>
@@ -110,15 +112,55 @@ function coaching(chats) {
     + `<b>${escape(item.cost)}</b></div><div class="muted">${escape(item.seen)}</div>`
     + `<div>${escape(item.tip)}</div></div>`).join('');
   const empty = measured ? 'Nothing stands out in your recorded chats.'
-    : 'Token details appear after your next reply in a Claude Code chat.';
+    : 'Token details appear after your next reply.';
   return '<section class="card list"><div class="head"><h3>Where your tokens go</h3>'
-    + `<span class="muted">from ${plural(measured, 'Claude Code chat')}</span></div>`
+    + `<span class="muted">from ${plural(measured, 'chat')}</span></div>`
     + (tips ? `${tips}<div class="muted">Amounts are estimates at list prices. They can overlap, `
       + 'and not all of it is avoidable.</div>' : `<div class="muted">${empty}</div>`)
     + '</section>';
 }
 
-function render(usage, sessions, limits, now = new Date()) {
+// What the latest Copilot request was made of, as VS Code reported it.
+function contextParts(chats) {
+  const chat = chats.find((c) => c.detail && c.detail.breakdown && c.detail.breakdown.length);
+  if (!chat) return '';
+  return '<section class="card list"><div class="head"><h3>What fills your Copilot context</h3>'
+    + `<span class="muted">latest request, ${escape(folder(chat.project))}</span></div>`
+    + chat.detail.breakdown.map(([name, percent]) => `<div class="project"><div class="head"><span>${escape(name)}</span>`
+      + `<b>${Number(percent) || 0}%</b></div>${bar(Number(percent) || 0, 100, 'ok')}</div>`).join('')
+    + '</section>';
+}
+
+// The newest tool calls first, as the hooks logged them.
+function toolCalls(calls, now) {
+  const rows = calls.slice(-100).reverse().map((call) => `<tr><td>${escape(when(call.time, now))}`
+    + `:${escape(String(call.time || '').slice(17, 19))}</td><td><b>${escape(call.tool || '')}</b></td>`
+    + `<td class="target" title="${escape(call.target || '')}">${escape(call.target || '—')}</td>`
+    + `<td>${escape(folder(call.project))}</td><td>${escape(TOOLS[call.agent] || call.agent || '')}</td></tr>`).join('');
+  return '<section class="card list"><div class="head"><h3>Tool calls</h3>'
+    + `<span class="muted">${rows ? `newest first, last ${Math.min(100, calls.length)}` : 'live'}</span></div>`
+    + (rows ? '<div class="scroll calls"><table><tr><th>Time</th><th>Tool</th><th>Working on</th><th>Project</th>'
+      + `<th>Agent</th></tr>${rows}</table></div>`
+      : '<div class="muted">Each tool call appears here as an agent makes it.</div>')
+    + '</section>';
+}
+
+// Plan limits as Claude Code or Codex last reported them. A window that has reset is dropped.
+function planLimits(plan, now, agent = 'Claude') {
+  const rows = [['five_hour', '5-hour limit'], ['seven_day', '7-day limit']].map(([key, name]) => {
+    const item = plan && plan[key];
+    if (!item || item.used_percentage == null || !(item.resets_at * 1000 > now.getTime())) return '';
+    const used = Math.round(Number(item.used_percentage) || 0);
+    const reset = new Date(item.resets_at * 1000);
+    return `<div class="project"><div class="head"><span>${name}</span><b>${used}%</b></div>`
+      + `${bar(used, 100, level(used, 100)[0])}<div class="muted">Resets ${dayName(dayKey(reset))}, `
+      + `${two(reset.getHours())}:${two(reset.getMinutes())}</div></div>`;
+  }).join('');
+  return rows ? `<section class="card list"><div class="head"><h3>${agent} plan limits</h3>`
+    + `<span class="muted">as last reported</span></div>${rows}</section>` : '';
+}
+
+function render(usage, sessions, limits, now = new Date(), plan = {}, calls = [], codexPlan = {}) {
   const chats = Object.values(sessions)
     .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   // Live counts plus turns imported from older chats.
@@ -137,6 +179,10 @@ function render(usage, sessions, limits, now = new Date()) {
       : `${week > before ? '↑' : '↓'} ${Math.abs(Math.round((100 * (week - before)) / before))}% on the week before`;
   const [todayState] = level(today, limits.dailyWarn);
   const blocked = chats.filter((chat) => chat.blocked).length;
+  const month = dayKey(now).slice(0, 7);
+  const spent = chats.flatMap((chat) => Object.entries((chat.detail && chat.detail.days) || {}))
+    .reduce((a, [day, values]) => a + (day.startsWith(month) ? Number(values[1]) || 0 : 0), 0);
+  const budget = Number(limits.monthlyBudget) || 0;
 
   const table = chats.slice(0, 10).map((chat) => {
     const used = Number(chat.turns) || 0;
@@ -160,11 +206,11 @@ function render(usage, sessions, limits, now = new Date()) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurnKeeper Dashboard</title>
 <style>
-body{--claude:#257de0;--copilot:#f47230;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
+body{--claude:#257de0;--copilot:#f47230;--codex:#00b894;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
 --line:var(--vscode-widget-border,#8883);--panel:var(--vscode-editorWidget-background,#f7f7f8);
 font-family:var(--vscode-font-family,system-ui);font-size:13px;line-height:1.45;color:var(--vscode-foreground,#222);
 max-width:920px;margin:0 auto;padding:24px 20px}
-body.vscode-dark{--claude:#338ced;--copilot:#e76624;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
+body.vscode-dark{--claude:#338ced;--copilot:#e76624;--codex:#00a888;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
 h1,h2,h3{margin:0} h1{font-size:22px} h2{font-size:22px;margin:6px 0 2px} h3{font-size:13px}
 .muted{color:var(--vscode-descriptionForeground,#666);font-size:12px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -185,7 +231,7 @@ svg text{fill:currentColor;text-anchor:middle} svg .num{font-size:32px;font-weig
 @media (max-width:640px){.split{grid-template-columns:minmax(0,1fr)}}
 .legend{display:flex;gap:12px;font-size:12px}
 .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
-i.claude{background:var(--claude)} i.copilot{background:var(--copilot)}
+i.claude{background:var(--claude)} i.copilot{background:var(--copilot)} i.codex{background:var(--codex)}
 .chart{display:flex;gap:4px;height:160px;margin:8px 0}
 .col{flex:1;display:flex;flex-direction:column;align-items:center;min-width:0;border-radius:6px}
 .col:hover{background:var(--vscode-list-hoverBackground,#8881)}
@@ -214,6 +260,7 @@ th{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;
 .columns i{width:100%;background:var(--c1);border-radius:3px 3px 0 0}
 .columns div:hover,.heatmap i:hover{outline:1px solid var(--vscode-focusBorder,#888)}
 summary{cursor:pointer}
+.calls{max-height:280px;overflow:auto} td.target{max-width:320px;overflow:hidden;text-overflow:ellipsis;font-family:var(--vscode-editor-font-family,monospace)}
 .donut{display:flex;align-items:center;gap:18px;margin-top:10px} .donut>div{flex:1;min-width:0;font-size:12px}
 .slice{fill:none;stroke-width:14}
 .key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
@@ -232,13 +279,19 @@ ${hero(chats[0], limits.limit, now)}
 ${stat('Turns today', today, limits.dailyWarn > 0 ? `Warning at ${limits.dailyWarn}` : 'No daily warning',
     limits.dailyWarn > 0 ? bar(today, limits.dailyWarn, todayState) : '')}
 ${stat('Last 7 days', week, trend)}
-${stat('Tokens', short(sum(chats, 'tokens')), 'Claude Code chats on record')}
-${stat('Estimated cost', money(sum(chats, 'cost')), 'At list prices, not your bill')}
+${stat('Tokens', short(sum(chats, 'tokens')), 'Chats on record')}
+${stat('Estimated cost', money(sum(chats, 'cost')), 'Chats on record, not your bill')}
+${stat('This month', money(spent), budget > 0 ? `Budget $${budget}` : 'No monthly budget',
+    budget > 0 ? bar(spent, budget, level(spent, budget)[0]) : '')}
 </div>
+${toolCalls(calls, now)}
 <div class="split">
 ${activity(days, now)}
 ${projects(chats)}
 </div>
+${planLimits(plan, now)}
+${planLimits(codexPlan, now, 'Codex')}
+${contextParts(chats)}
 ${coaching(chats)}
 ${charts({ days }, chats, limits, now)}
 <section class="card list"><div class="head"><h3>Recent chats</h3>
@@ -250,10 +303,14 @@ ${table}
 <section class="card list"><h3>Limits and warnings</h3><div class="rules">
 ${rule('Turns per chat', limits.limit, limits.limit, 'Blocks further prompts in that chat.')}
 ${rule('Warn at turn', limits.warnAt, limits.warnAt, 'Warns and asks for a handoff summary.')}
-${rule('Context warning', limits.contextWarn, `${short(limits.contextWarn)} tokens`, 'Warns once. Claude Code only.')}
+${rule('Context warning', limits.contextWarn, `${short(limits.contextWarn)} tokens`, 'Warns once. Claude Code and Codex.')}
 ${rule('Cold cache check', limits.cacheWarn ? 1 : 0, 'On', 'Stops one prompt after the cache expires. Claude Code only.')}
-${rule('Tokens per chat', limits.tokenLimit, short(limits.tokenLimit), 'Optional budget, off unless you set it. Claude Code only.')}
+${rule('Tokens per chat', limits.tokenLimit, short(limits.tokenLimit), 'Optional budget, off unless you set it. Claude Code and Codex.')}
 ${rule('Cost per chat', limits.costLimit, `$${limits.costLimit}`, 'Optional budget, off unless you set it. Claude Code only.')}
+${rule('Monthly budget', limits.monthlyBudget, `$${limits.monthlyBudget}`, 'Warns at 80% and 100%.')}
+${rule('Trim long output', limits.trimOutput, `${short(limits.trimOutput)} characters`, 'Shortens Bash output. Claude Code only.')}
+${rule('Load last handoff', limits.autoHandoff ? 1 : 0, 'On', 'A new chat starts with the last summary. Claude Code and Codex.')}
+${rule('Guide compaction', limits.compactGuide ? 1 : 0, 'On', 'Asks /compact to keep goals and decisions. Claude Code only.')}
 ${rule('Daily warning', limits.dailyWarn, `${limits.dailyWarn} turns`, 'Warns only.')}
 ${rule('Total warning', limits.totalWarn, `${limits.totalWarn} turns`, 'Warns only.')}
 </div></section>

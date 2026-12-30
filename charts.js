@@ -15,7 +15,7 @@ const add = (values) => values.reduce((a, b) => a + (Number(b) || 0), 0);
 
 const card = (title, note, body) => `<section class="card list"><div class="head"><h3>${title}</h3>`
   + `<span class="muted">${note}</span></div>${body}</section>`;
-const empty = '<div class="muted">Appears after your next reply in a Claude Code chat.</div>';
+const empty = '<div class="muted">Appears after your next reply.</div>';
 
 // Per-day [tokens, dollars, cache rebuilds, large tool results], added up over every chat.
 function dailyTotals(chats) {

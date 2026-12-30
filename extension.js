@@ -10,9 +10,13 @@ const SCRIPT = path.join(HOME_DIR, 'turn_limit.py');
 const CONFIG = path.join(HOME_DIR, 'config.json');
 const USAGE = path.join(HOME_DIR, 'usage.json');
 const SESSIONS = path.join(HOME_DIR, 'sessions.json');
+const LIMITS = path.join(HOME_DIR, 'limits.json');
+const CALLS = path.join(HOME_DIR, 'calls.jsonl');
+const CODEX_LIMITS = path.join(HOME_DIR, 'limits-codex.json');
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
 const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications',
-  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'cacheWarn'];
+  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'cacheWarn',
+  'autoHandoff', 'compactGuide', 'trimOutput', 'monthlyBudget', 'toolLog'];
 
 const settings = () => vscode.workspace.getConfiguration('turnkeeper');
 const installed = () => fs.existsSync(COPILOT) && fs.existsSync(SCRIPT);
@@ -23,6 +27,27 @@ const today = () => {
   const d = new Date();
   const two = (n) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+};
+
+const readCalls = () => {
+  let text = '';
+  try { text = fs.readFileSync(CALLS, 'utf8'); } catch { return []; }
+  return text.split('\n').flatMap((line) => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  });
+};
+
+// The page is redrawn as tool calls arrive, so put the reader back where they were.
+const keepScroll = (html) => {
+  const nonce = require('crypto').randomBytes(16).toString('base64');
+  return html.replace("default-src 'none';", `default-src 'none'; script-src 'nonce-${nonce}';`)
+    .replace('</body>', `<script nonce="${nonce}">const api = acquireVsCodeApi();
+const list = document.querySelector('.calls');
+const was = api.getState() || {};
+scrollTo(0, was.page || 0);
+if (list) list.scrollTop = was.list || 0;
+addEventListener('scroll', () => api.setState({ page: scrollY, list: list ? list.scrollTop : 0 }), true);
+</script></body>`);
 };
 
 const real = (file) => {
@@ -48,6 +73,13 @@ async function openChat(tool, prompt) {
       await vscode.commands.executeCommand('workbench.action.chat.newChat');
       if (prompt) {
         await vscode.commands.executeCommand('workbench.action.chat.open', { query: prompt, isPartialQuery: true });
+      }
+    } else if (tool === 'codex') {
+      await vscode.commands.executeCommand('chatgpt.newCodexPanel');
+      // Codex has no way to fill in the prompt from here.
+      if (prompt) {
+        await vscode.env.clipboard.writeText(prompt);
+        vscode.window.showInformationMessage('The handoff prompt is on your clipboard: paste it into the new Codex chat.');
       }
     } else {
       await vscode.commands.executeCommand('claude-vscode.editor.open', undefined, prompt || undefined);
@@ -90,11 +122,15 @@ function activate(context) {
   button.show();
 
   let panel;
+  let drawn; // the page without the script, whose nonce changes every time
   const drawDashboard = () => {
     if (!panel) return;
     const limits = Object.fromEntries(KEYS.map((key) => [key, settings().get(key)]));
-    const html = render(readJson(USAGE, { total: 0, days: {} }), readJson(SESSIONS, {}), limits);
-    if (panel.webview.html !== html) panel.webview.html = html;
+    const html = render(readJson(USAGE, { total: 0, days: {} }), readJson(SESSIONS, {}), limits,
+      new Date(), readJson(LIMITS, {}), readCalls(), readJson(CODEX_LIMITS, {}));
+    if (html === drawn) return;
+    drawn = html;
+    panel.webview.html = keepScroll(html);
   };
 
   const refresh = () => {
@@ -110,7 +146,7 @@ function activate(context) {
       : `Limit: ${limit > 0 ? limit : 'off'} · `;
     status.text = on ? `$(comment-discussion) ${meter}${count} today` : '$(circle-slash) TurnKeeper off';
     const spent = chat && chat.tokens
-      ? `This chat: ${short(chat.tokens)} tokens, about $${chat.cost.toFixed(2)}${chat.costPartial ? ' or more' : ''}. ` : '';
+      ? `This chat: ${short(chat.tokens)} tokens${chat.cost || !chat.costPartial ? `, about $${chat.cost.toFixed(2)}${chat.costPartial ? ' or more' : ''}` : ''}. ` : '';
     const at = (value, text = value) => (value > 0 ? text : 'off');
     const warnAt = settings().get('warnAt');
     const tokens = settings().get('tokenLimit');
@@ -141,6 +177,15 @@ function activate(context) {
     } finally {
       refresh();
     }
+  };
+
+  // Copilot writes tokens and credits to its chat files after the hooks have run.
+  let syncing = false;
+  const sync = async () => {
+    if (syncing || !installed() || !settings().get('enabled')) return;
+    syncing = true;
+    try { await runScript(context, '--sync'); } catch (error) { output.appendLine(error.message); }
+    syncing = false;
   };
 
   const setAuto = (on) => settings().update('autoInstallHooks', on, vscode.ConfigurationTarget.Global);
@@ -199,8 +244,9 @@ function activate(context) {
     dashboard: () => {
       if (panel) return panel.reveal();
       panel = vscode.window.createWebviewPanel('turnkeeper.dashboard', 'TurnKeeper Dashboard',
-        vscode.ViewColumn.Active, { enableCommandUris: ['turnkeeper.openSettings'] });
-      panel.onDidDispose(() => { panel = undefined; });
+        vscode.ViewColumn.Active, { enableScripts: true, enableCommandUris: ['turnkeeper.openSettings'] });
+      panel.onDidDispose(() => { panel = undefined; drawn = undefined; });
+      sync();
       return drawDashboard();
     },
     weeklyReport: async () => {
@@ -253,11 +299,12 @@ function activate(context) {
     if (event.affectsConfiguration('turnkeeper')) { saveConfig(context.extension.id); refresh(); }
   }));
   fs.watchFile(USAGE, { interval: 3000 }, refresh);
+  fs.watchFile(CALLS, { interval: 1000 }, drawDashboard);
   offer(true); // do not repeat old notices after a restart
   const changed = () => { refresh(); offer(false); };
   fs.watchFile(SESSIONS, { interval: 1000 }, changed);
-  const timer = setInterval(refresh, 60000); // rolls the count over at midnight
-  context.subscriptions.push({ dispose: () => { fs.unwatchFile(USAGE, refresh); fs.unwatchFile(SESSIONS, changed); clearInterval(timer); } });
+  const timer = setInterval(() => { refresh(); sync(); }, 60000); // rolls the count over at midnight
+  context.subscriptions.push({ dispose: () => { fs.unwatchFile(USAGE, refresh); fs.unwatchFile(SESSIONS, changed); fs.unwatchFile(CALLS, drawDashboard); clearInterval(timer); } });
   refresh();
 
   // Show chats from before TurnKeeper too. Chats already measured are skipped.
@@ -273,7 +320,7 @@ function activate(context) {
       if (result === undefined) return;
       await importHistory();
       const choice = await vscode.window.showInformationMessage(
-        'TurnKeeper added its hooks to your Claude Code and Copilot user settings. Start a new chat to use them.',
+        'TurnKeeper added its hooks to your Claude Code, Codex and Copilot user settings. Start a new chat to use them. In Codex, run /hooks once to trust them.',
         'Remove Hooks');
       if (choice === 'Remove Hooks') vscode.commands.executeCommand('turnkeeper.uninstall');
     });

@@ -17,34 +17,41 @@ def boolean(text):
 
 
 amount = {"type": "number", "minimum": 0, "default": 0, "scope": "application",
-          "markdownDescription": "Stop a chat once its estimated cost reaches this many US dollars. `0` (default) is off."}
+          "markdownDescription": "Stop a chat once its estimated cost reaches this many US dollars. `0` (default) is off. Claude Code only."}
 
 # The Settings page shows these groups, and the settings in them, in this order.
 groups = {
     "General": {
         "enabled": boolean("Turn all TurnKeeper checks on or off."),
-        "autoInstallHooks": boolean("Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings."),
+        "autoInstallHooks": boolean("Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code, Codex and Copilot hook settings."),
     },
     "1. Chat length": {
-        "limit": number(25, "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude and Copilot publish no per-chat turn limit, so this is your own choice."),
+        "limit": number(25, "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude, Codex and Copilot publish no per-chat turn limit, so this is your own choice."),
         "warnAt": number(15, "**Warn at this turn** and write a handoff summary. Keep it below the limit. Default `15`; `0` is off."),
     },
-    "2. Context and cache (Claude Code only)": {
-        "contextWarn": number(150000, "Suggest `/compact` or a new chat once a chat's context reaches this many tokens. Default `150000`; `0` is off."),
-        "cacheWarn": boolean("After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead."),
+    "2. Context and cache": {
+        "contextWarn": number(150000, "Suggest `/compact` or a new chat once a Claude Code or Codex chat's context reaches this many tokens. Default `150000`; `0` is off."),
+        "cacheWarn": boolean("After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead. Claude Code only."),
     },
-    "3. Chat budget (Claude Code only)": {
-        "tokenLimit": number(0, "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off."),
+    "3. Handoff and output": {
+        "autoHandoff": boolean("Start a new chat with the last handoff summary of this project, if it is under a day old. Claude Code and Codex."),
+        "compactGuide": boolean("Ask `/compact` to keep the goal, decisions, changed files and next steps. Claude Code only."),
+        "trimOutput": number(0, "Shorten Bash output longer than this many characters before Claude reads it. A copy is saved in `.handoffs/output`. `12000` is a sensible value; `0` (default) is off. Claude Code only."),
+    },
+    "4. Chat budget": {
+        "tokenLimit": number(0, "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off. Claude Code and Codex."),
         "costLimit": amount,
     },
-    "4. Usage warnings (these never block)": {
+    "5. Usage warnings (these never block)": {
+        "monthlyBudget": {**amount, "markdownDescription": "Warn at 80% and 100% of this many US dollars in a calendar month, Claude Code and Copilot together; Codex cost is not estimated. `0` (default) is off."},
         "dailyWarn": number(50, "Warn at this many turns in one day, across all chats. Default `50`; `0` is off."),
         "totalWarn": number(500, "Warn at this many turns in total. Default `500`; `0` is off."),
         "notifications": boolean("Show macOS pop-ups for these warnings."),
     },
-    "5. Tips and privacy": {
+    "6. Tips and privacy": {
         "topicNudge": boolean("Suggest a new chat when a prompt looks unrelated to the chat so far."),
         "promptCoach": boolean("Stop a vague prompt such as 'do the above' once, without counting it."),
+        "toolLog": boolean("List each tool call on the dashboard. What a call worked on, such as a file or command, is kept only while **Save Prompts** is on."),
         "savePrompts": boolean("Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks."),
     },
 }
@@ -62,8 +69,8 @@ commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage"
 package = {
     "name": "turnkeeper", "displayName": "TurnKeeper", "publisher": publisher,
     "repository": {"type": "git", "url": "https://github.com/bergerlijk07/TurnKeeper.git"},
-    "categories": ["Other"], "keywords": ["claude", "copilot", "hooks", "usage", "handoff"], "version": "1.1.0",
-    "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
+    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.2.0",
+    "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
     "activationEvents": ["onStartupFinished", "onUri"], "extensionKind": ["workspace"],
     "contributes": {

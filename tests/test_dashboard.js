@@ -28,3 +28,24 @@ test('copes with no chats and with chats recorded before the charts', () => {
     assert.ok(!html.includes('NaN') && !html.includes('undefined'));
   }
 });
+
+test('shows Copilot context, plan limits and the month against a budget', () => {
+  const copilot = { updated: '2026-12-28T11:00:00', project: '/x/demo', tool: 'copilot', turns: 1, tokens: 1000, cost: 0.5,
+    detail: { peak: 900, breakdown: [['<i>Tools', 48]], days: { '2026-12-28': [1000, 0.5, 0, 0] } } };
+  const plan = { five_hour: { used_percentage: 85, resets_at: now.getTime() / 1000 + 60 },
+    seven_day: { used_percentage: 99, resets_at: 1 } };
+  const html = render({ total: 0, days: {} }, { b: copilot }, { monthlyBudget: 10 }, now, plan);
+  for (const text of ['What fills your Copilot context', '5-hour limit', '85%', 'This month', 'Budget $10']) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.ok(!html.includes('<i>Tools') && !html.includes('<span>7-day limit'));
+  assert.ok(!html.includes('NaN') && !html.includes('undefined'));
+});
+
+test('lists tool calls newest first and escapes them', () => {
+  const calls = [{ time: '2026-12-28T10:00:01', agent: 'claude', project: '/x/demo', tool: 'Read', target: 'first.py' },
+    { time: '2026-12-28T10:00:02', agent: 'copilot', project: '/x/demo', tool: '<b>run', target: '<script>x' }];
+  const html = render({ total: 0, days: {} }, {}, {}, now, {}, calls);
+  assert.ok(html.indexOf('&lt;b&gt;run') < html.indexOf('first.py'));
+  assert.ok(!html.includes('<script') && !html.includes('undefined'));
+});
