@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
-- Redesigned dashboard: turn and context meters, "Do this next" cards, sections and chart takeaways.
-- Optional auto-compaction by context size for Claude Code and Codex, with a warning before it.
+## 1.3.0
+- **Hand Off Now**, a handoff history on the dashboard and **Check Setup**.
+- Limits for particular projects, and an option to restart the turn count after compaction.
+- Dashboard estimate of what new chats and compaction saved (Claude Code).
+- `.handoffs/` is made only when a chat needs it. Chat notes moved to `~/.turnkeeper/state/`.
+- Handoff files TurnKeeper wrote are deleted after 90 days by default.
+- Hides more secret formats: `DB_PASS`, private keys, `Authorization: Basic`, `curl -u`, npm and GitLab tokens.
+- A clear message when Python is missing. An icon, and the README on the extension page.
 
 ## 1.2.0
+- Redesigned dashboard: turn and context meters, "Do this next" cards, sections and chart takeaways.
+- Optional auto-compaction by context size for Claude Code and Codex, with a warning before it.
 - Codex support: turn limits, handoff files, tool calls, tokens, plan limits and past chats.
 - A live list of tool calls on the dashboard.
 - Copilot tokens, credits and estimated cost, and what filled the latest request's context.

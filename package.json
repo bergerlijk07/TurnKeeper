@@ -17,7 +17,7 @@
     "usage",
     "handoff"
   ],
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
   "engines": {
     "vscode": "^1.80.0"
@@ -76,6 +76,26 @@
         "command": "turnkeeper.openSettings",
         "title": "Open Settings",
         "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.handoffNow",
+        "title": "Hand Off Now",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.continueFrom",
+        "title": "Continue from a Past Handoff",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.checkSetup",
+        "title": "Check Setup",
+        "category": "TurnKeeper"
+      },
+      {
+        "command": "turnkeeper.projectLimits",
+        "title": "Set Limits for This Project",
+        "category": "TurnKeeper"
       }
     ],
     "configuration": [
@@ -118,6 +138,41 @@
             "scope": "application",
             "markdownDescription": "**Warn at this turn** and write a handoff summary. Keep it below the limit. Default `15`; `0` is off.",
             "order": 1
+          },
+          "turnkeeper.compactReset": {
+            "type": "boolean",
+            "default": false,
+            "scope": "application",
+            "markdownDescription": "Start the turn count again when a chat is compacted. Claude Code and Codex.",
+            "order": 2
+          },
+          "turnkeeper.projectLimits": {
+            "type": "object",
+            "default": {},
+            "scope": "application",
+            "markdownDescription": "Limits for particular folders, such as `{\"/path/to/project\": {\"limit\": 40, \"warnAt\": 30}}`. Also `tokenLimit` and `costLimit`. Or run **TurnKeeper: Set Limits for This Project**.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "limit": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "warnAt": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "tokenLimit": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "costLimit": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              }
+            },
+            "order": 3
           }
         }
       },
@@ -168,13 +223,21 @@
             "markdownDescription": "Ask `/compact` to keep the goal, decisions, changed files and next steps. Claude Code only.",
             "order": 1
           },
+          "turnkeeper.handoffDays": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 90,
+            "scope": "application",
+            "markdownDescription": "Delete handoff files that TurnKeeper wrote once they are this many days old. Your own files are left alone. Default `90`; `0` keeps them all.",
+            "order": 2
+          },
           "turnkeeper.trimOutput": {
             "type": "integer",
             "minimum": 0,
             "default": 0,
             "scope": "application",
             "markdownDescription": "Shorten Bash output longer than this many characters before Claude reads it. A copy is saved in `.handoffs/output`. `12000` is a sensible value; `0` (default) is off. Claude Code only.",
-            "order": 2
+            "order": 3
           }
         }
       },
@@ -272,5 +335,6 @@
         }
       }
     ]
-  }
+  },
+  "icon": "icon.png"
 }

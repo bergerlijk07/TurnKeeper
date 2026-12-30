@@ -5,6 +5,14 @@ An independent project, not affiliated with Anthropic, OpenAI, GitHub or Microso
 
 ## Features
 - Warns at a set turn in a chat and has the agent write a handoff summary.
+- **Hand Off Now** puts a summary request on your clipboard at any point: paste it into the chat and send.
+  It does not count as a turn. A pop-up offers it when a chat's context grows large.
+- The dashboard lists past handoffs. **Continue from this one** opens a new chat for that one.
+- **Check Setup** shows what is installed and when each agent's hook last ran.
+- **Set Limits for This Project** gives one folder its own turn limit. The `projectLimits` setting also takes
+  token and cost limits. They are kept in your user settings, so a cloned repository cannot change them.
+- The dashboard estimates what new chats and compaction kept from being read again (Claude Code only).
+- Can start the turn count again when a chat is compacted (**Compact Reset**, off by default). Claude Code and Codex.
 - Limits turns per chat. Claude Code and Codex block the prompt; Copilot may only deny tool calls.
 - Warns on daily and all-time turn counts. Turns are not tokens or cost.
 - Dashboard (the **Dashboard** button in the status bar, or **TurnKeeper: Dashboard**): the limits that are set, totals, turns per day and recent chats, read from your own machine.
@@ -84,9 +92,11 @@ total warning 500. `0` turns a check off.
 - Reads VS Code's chat files for Copilot's turns, tokens and credits, and Codex's for its turns, tokens and plan limits.
 - Stores its script, settings, turn counts and per-chat totals (numbers, model and tool names, no prompt text) in `~/.turnkeeper/`. The tool call
   list there also holds file paths and commands; turn off **Tool Log** or **Save Prompts** to stop that.
-- Saves the start of each prompt, and Claude's last reply, in a `.handoffs/` folder in your project.
-  The folder ignores itself in git. Common password and key formats are hidden, but not every secret
-  will be caught. Delete the folder if your prompts contain anything sensitive.
+- Saves the start of each prompt, and the agent's last reply, in `~/.turnkeeper/state/`. A `.handoffs/`
+  folder is made in your project only when a chat needs a handoff file, and ignores itself in git.
+  Common password and key formats are hidden, but not every secret will be caught.
+- Deletes chat notes and the handoff files it wrote after 90 days (**Handoff Days**; `0` keeps them).
+  Files you put in `.handoffs/` yourself are left alone.
 
 The extension itself sends nothing over the network.
 
@@ -101,6 +111,19 @@ python3 build.py                        # builds the .vsix
 
 `build.py` also writes `package.json`, so change settings and commands there.
 GitHub Actions runs these on Ubuntu, macOS and Windows for each pull request.
+
+## Releasing
+1. In `build.py`, raise `version`, then run `python3 build.py`.
+2. In `CHANGELOG.md`, rename `Unreleased` to the new version, for example `## 1.2.0`.
+3. Merge to `main`, then tag it and push the tag:
+
+```bash
+git switch main && git pull && git tag v1.2.0 && git push origin v1.2.0
+```
+
+GitHub Actions runs the tests, builds the `.vsix` and saves a **draft** GitHub release, using that
+CHANGELOG section as the notes. Check the draft under **Releases** and click **Publish release**.
+Nothing is public until you do. It does not publish to the VS Code Marketplace.
 
 ## Uninstall
 Run **TurnKeeper: Remove Hooks** first, then uninstall the extension. Otherwise the hooks stay active.
