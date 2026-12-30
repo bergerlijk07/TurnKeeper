@@ -7,6 +7,8 @@ TURN_DAILY_WARN (50), TURN_TOTAL_WARN (500), TURN_NOTIFY (1, macOS pop-ups),
 TURN_TOKEN_LIMIT (0) and TURN_COST_LIMIT (0, US dollars) per chat, TURN_CONTEXT_WARN (150000);
 the last three are Claude Code only. TURN_MONTHLY_BUDGET (0, US dollars) covers both tools.
 TURN_TRIM_OUTPUT (0) shortens Bash output longer than that many characters (Claude Code).
+TURN_AUTO_COMPACT (0) makes Claude Code and Codex compact near that many context tokens. It is
+written into their own settings by --install.
 Install for all projects:  python3 turn_limit.py --install
 Remove the hooks:          python3 turn_limit.py --uninstall
 Show usage counts:         python3 turn_limit.py --usage
@@ -85,6 +87,9 @@ MONTHLY_BUDGET = money("TURN_MONTHLY_BUDGET", "monthlyBudget")
 AUTO_HANDOFF = SETTINGS.get("autoHandoff", True) is not False
 COMPACT_GUIDE = SETTINGS.get("compactGuide", True) is not False
 TRIM_OUTPUT = number("TURN_TRIM_OUTPUT", "trimOutput", 0)
+AUTO_COMPACT = number("TURN_AUTO_COMPACT", "autoCompact", 0)
+COMPACT_MIN = 100_000  # Claude Code accepts no smaller window
+COMPACT_STATE = Path.home() / ".turnkeeper" / "compact.json"  # the values TurnKeeper wrote
 LIMITS = Path.home() / ".turnkeeper" / "limits.json"  # plan limits, from the status line
 CODEX_LIMITS = Path.home() / ".turnkeeper" / "limits-codex.json"  # from Codex's chat files
 CREDIT = 0.01  # US dollars per GitHub AI credit
@@ -952,6 +957,88 @@ def write_handoff(root, doc, summary, state, sid):
 OURS = (".turnkeeper/turn_limit.py", ".agent-turns/turn_limit.py")
 
 
+def compact_size():
+    return max(AUTO_COMPACT, COMPACT_MIN) if AUTO_COMPACT > 0 and SETTINGS.get("enabled", True) is not False else 0
+
+
+def compact_record():
+    try:
+        data = json.loads(COMPACT_STATE.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def compact_value(current, written, size):
+    """(value to keep, value that is ours). A value you set yourself is never changed."""
+    if current is not None and current != written:
+        return current, None
+    return (size, size) if size else (None, None)
+
+
+def claude_compact(settings, record, size):
+    key = "autoCompactWindow"
+    value, ours = compact_value(settings.get(key), record.get("claude"), size)
+    if value is None:
+        settings.pop(key, None)
+    else:
+        settings[key] = value
+    record["claude"] = ours
+    record["claudeOff"] = False  # True when your settings stop it working as set
+    if not size:
+        return
+    if ours is None:
+        print(f"Auto-compact: kept your own {key} of {value} in Claude settings.")
+    env = settings.get("env") or {}
+    models = (settings.get("modelSettings") or {}).values()
+    if settings.get("autoCompactEnabled") is False or "DISABLE_AUTO_COMPACT" in env or "DISABLE_COMPACT" in env:
+        print("Auto-compact: automatic compaction is turned off in your Claude settings.")
+        record["claudeOff"] = True
+    if "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in env or any(isinstance(m, dict) and key in m for m in models):
+        record["claudeOff"] = True
+        print("Auto-compact: a window in your Claude settings (env or /autocompact) takes priority.")
+
+
+def codex_compact(record, size):
+    """Set the limit in Codex's config.toml, editing only that one line."""
+    path = codex_home() / "config.toml"
+    key = "model_auto_compact_token_limit"
+    written = record.get("codex")
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    table = re.search(r"""(?m)^[ \t]*\[\[?[ \t]*[\w"'].*\]\]?[ \t]*(?:#.*)?$""", text)
+    head = text[:table.start()] if table else text
+    line = re.search(rf"(?m)^[ \t]*{key}[ \t]*=[ \t]*([^#\n]*).*\n?", head)
+    current = line.group(1).strip().replace("_", "") if line else None
+    value, ours = compact_value(current, None if written is None else str(written), str(size) if size else 0)
+    record["codex"] = int(ours) if ours else None
+    if size and ours is None:
+        print(f"Auto-compact: kept your own {key} of {current} in Codex's config.toml.")
+    if value == current:
+        return
+    new = f"{key} = {value}\n" if value else ""
+    # A new key goes first, where TOML still reads it as top level.
+    updated = text[:line.start()] + new + text[line.end():] if line else new + text
+    if path.exists():  # copy2 keeps the file private; it may hold keys
+        shutil.copy2(path, path.with_name(f"config.backup-{datetime.now():%Y%m%d-%H%M%S}.toml"))
+    path.write_text(updated, encoding="utf-8")
+
+
+def compact_warning(state, tool, context):
+    """Say once that auto-compaction is near, if TurnKeeper's own window is in force."""
+    record = compact_record()
+    size = record.get(tool) if tool in ("claude", "codex") else None
+    overridden = any(os.environ.get(name) for name in (
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT"))
+    if not size or (tool == "claude" and (overridden or record.get("claudeOff"))) or context < size * .8:
+        state["compactWarned"] = False
+        return ""
+    if state["compactWarned"]:
+        return ""
+    state["compactWarned"] = True
+    return (f"Context is {short(context)} tokens. Auto-compaction will summarize this chat near "
+            f"{short(size)}. Run /compact now to choose when.")
+
+
 def set_hooks(settings, events, hook):
     """Replace TurnKeeper's entries, keeping everyone else's. No hook means remove."""
     hooks = settings.setdefault("hooks", {})
@@ -1005,6 +1092,10 @@ def setup(install):
     add_codex = install and codex_home().is_dir()
     set_hooks(codex_settings, events, codex_hook if add_codex else None)
 
+    record = compact_record()
+    size = compact_size() if install else 0
+    claude_compact(settings, record, size)
+
     # The status line is where Claude Code reports plan limits. Never replace your own.
     line = settings.get("statusLine")
     mine = isinstance(line, dict) and any(m in line.get("command", "") for m in OURS)
@@ -1039,6 +1130,10 @@ def setup(install):
             codex.write_text(json.dumps(codex_settings, indent=2) + "\n")
         else:
             codex.unlink(missing_ok=True)
+    if codex_home().is_dir():
+        codex_compact(record, size)
+    if any(record.values()) or COMPACT_STATE.exists():
+        save_json(COMPACT_STATE, record)
     if add_codex:
         print("Codex: run /hooks in Codex and trust the TurnKeeper hooks, or they will not run.")
     print("Installed for all projects." if install else
@@ -1122,7 +1217,7 @@ def main():
     for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
                        ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
                        ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", ""),
-                       ("contextWarned", False), ("coldSeen", 0), ("compacted", -1), ("alerts", {})):
+                       ("contextWarned", False), ("compactWarned", False), ("coldSeen", 0), ("compacted", -1), ("alerts", {})):
         state.setdefault(key, empty)
     if not SAVE_PROMPTS:
         state.update(prompts=[], words=[], last_reply="")
@@ -1195,6 +1290,7 @@ def main():
                         state["contextWarned"] = True
                         messages.append(f"Context is {short(context)} tokens and is re-sent every "
                                         "turn. Run /compact or start a new chat.")
+                    messages.append(compact_warning(state, tool, context))
                     if share >= .8:
                         messages.append(f"Budget: {spent}.")
                     if topic and TOPIC_NUDGE and not state["nudged"]:

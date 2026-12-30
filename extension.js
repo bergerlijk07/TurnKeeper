@@ -15,7 +15,7 @@ const CALLS = path.join(HOME_DIR, 'calls.jsonl');
 const CODEX_LIMITS = path.join(HOME_DIR, 'limits-codex.json');
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
 const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications',
-  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'cacheWarn',
+  'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'autoCompact', 'cacheWarn',
   'autoHandoff', 'compactGuide', 'trimOutput', 'monthlyBudget', 'toolLog'];
 
 const settings = () => vscode.workspace.getConfiguration('turnkeeper');
@@ -294,9 +294,20 @@ function activate(context) {
     context.subscriptions.push(vscode.commands.registerCommand(`turnkeeper.${name}`, handler));
   }
 
+  // Anything that stops auto-compaction from working as set must not stay hidden in the log.
+  const showCompactNotes = (text) => {
+    const notes = (text || '').split('\n').filter((line) => line.startsWith('Auto-compact:'));
+    if (notes.length) vscode.window.showWarningMessage(`TurnKeeper: ${notes.join(' ')}`);
+  };
+
   saveConfig(context.extension.id);
   context.subscriptions.push(output, status, button,vscode.workspace.onDidChangeConfiguration((event) => {
-    if (event.affectsConfiguration('turnkeeper')) { saveConfig(context.extension.id); refresh(); }
+    if (!event.affectsConfiguration('turnkeeper')) return;
+    saveConfig(context.extension.id);
+    // Auto-compact lives in the agents' own settings, so it has to be written there.
+    const applies = ['autoCompact', 'enabled'].some((key) => event.affectsConfiguration(`turnkeeper.${key}`));
+    if (applies && installed()) run('--install').then(showCompactNotes);
+    refresh();
   }));
   fs.watchFile(USAGE, { interval: 3000 }, refresh);
   fs.watchFile(CALLS, { interval: 1000 }, drawDashboard);
@@ -313,7 +324,10 @@ function activate(context) {
   if (installed()) {
     // Keep the installed script in step with the extension version.
     const bundled = fs.readFileSync(path.join(context.extensionPath, 'turn_limit.py'), 'utf8');
-    if (fs.readFileSync(SCRIPT, 'utf8') !== bundled) run('--install').then(importHistory);
+    // Also reapply auto-compact, in case the setting changed while VS Code was closed.
+    if (fs.readFileSync(SCRIPT, 'utf8') !== bundled || settings().get('autoCompact') > 0) {
+      run('--install').then(importHistory);
+    }
     else importHistory();
   } else if (settings().get('autoInstallHooks')) {
     run('--install').then(async (result) => {

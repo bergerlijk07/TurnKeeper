@@ -153,6 +153,53 @@ class Hook(unittest.TestCase):
         path = self.transcript(900000, minutes_ago=0)
         self.assertNotIn("/compact", self.prompt("style the header", transcript_path=path).stdout)
 
+    def test_auto_compact_is_applied_warned_and_removed(self):
+        claude = self.home / ".claude" / "settings.json"
+        codex = self.home / ".codex" / "config.toml"
+        codex.parent.mkdir()
+        own = 'model = "m"\n\n[features]\nhooks = true\n'
+        codex.write_text(own)
+        self.config(autoCompact=150000)
+        self.run_script("--install")
+        self.assertEqual(json.loads(claude.read_text())["autoCompactWindow"], 150000)
+        self.assertEqual(codex.read_text(), "model_auto_compact_token_limit = 150000\n" + own)
+        path = self.transcript(125000, minutes_ago=0)
+        self.assertIn("Auto-compaction", self.prompt("add a login page", transcript_path=path).stdout)
+        self.assertNotIn("Auto-compaction", self.prompt("style the header", transcript_path=path).stdout)
+        self.config(autoCompact=5000)  # raised to the smallest window
+        self.run_script("--install")
+        self.assertEqual(json.loads(claude.read_text())["autoCompactWindow"], 100000)
+        self.assertIn("= 100000\n", codex.read_text())
+        self.config(autoCompact=0)
+        self.run_script("--install")
+        self.assertNotIn("autoCompactWindow", json.loads(claude.read_text()))
+        self.assertEqual(codex.read_text(), own)
+
+    def test_auto_compact_keeps_your_own_values(self):
+        claude = self.home / ".claude" / "settings.json"
+        codex = self.home / ".codex" / "config.toml"
+        claude.parent.mkdir()
+        codex.parent.mkdir()
+        claude.write_text(json.dumps({"autoCompactWindow": 500000}))
+        own = "model_auto_compact_token_limit = 200_000 # mine\n"
+        codex.write_text(own)
+        self.config(autoCompact=150000)
+        self.assertIn("kept your own", self.run_script("--install").stdout)
+        path = self.transcript(140000, minutes_ago=0)
+        self.assertNotIn("Auto-compaction", self.prompt("add a login page", transcript_path=path).stdout)
+        self.run_script("--uninstall")
+        self.assertEqual(json.loads(claude.read_text())["autoCompactWindow"], 500000)
+        self.assertEqual(codex.read_text(), own)
+
+    def test_auto_compact_turned_off_gives_no_warning(self):
+        claude = self.home / ".claude" / "settings.json"
+        claude.parent.mkdir()
+        claude.write_text(json.dumps({"autoCompactEnabled": False}))
+        self.config(autoCompact=150000)
+        self.assertIn("turned off", self.run_script("--install").stdout)
+        path = self.transcript(140000, minutes_ago=0)
+        self.assertNotIn("Auto-compaction", self.prompt("add a login page", transcript_path=path).stdout)
+
     def test_cold_cache_stops_one_prompt(self):
         path = self.transcript(80000, minutes_ago=10)
         stopped = self.prompt("add a login page", transcript_path=path)
