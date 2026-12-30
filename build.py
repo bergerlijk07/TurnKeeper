@@ -31,6 +31,7 @@ groups = {
     },
     "2. Context and cache": {
         "contextWarn": number(150000, "Suggest `/compact` or a new chat once a Claude Code or Codex chat's context reaches this many tokens. Default `150000`; `0` is off."),
+        "autoCompact": number(0, "Make Claude Code and Codex compact a chat automatically near this many context tokens, with a warning at 80%. At least `100000`; `150000` is a sensible value. `0` (default) is off. A value you set yourself is left alone."),
         "cacheWarn": boolean("After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead. Claude Code only."),
     },
     "3. Handoff and output": {

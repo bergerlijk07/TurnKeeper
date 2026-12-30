@@ -2,7 +2,7 @@
 // Its only links open Settings.
 const path = require('path');
 const { coach } = require('./coach');
-const { charts, escape } = require('./charts');
+const { charts, escape, change } = require('./charts');
 
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 const sum = (rows, key) => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
@@ -42,12 +42,31 @@ function level(used, limit, reached) {
 const bar = (used, limit, state) => `<div class="track"><div class="fill ${state}" `
   + `style="width:${limit > 0 ? Math.min(100, (100 * used) / limit) : 0}%"></div></div>`;
 
-// The latest chat: a ring that fills up, and a sentence saying what is left.
-function hero(chat, limit, now) {
+// One block per turn, so what is left can be counted at a glance.
+function pips(used, limit) {
+  if (!(limit > 0) || limit > 40) return bar(used, limit, 'ok');
+  return `<div class="pips" aria-hidden="true">${Array.from({ length: limit }, (_, i) => `<i class="${i < used ? 'used' : ''}"></i>`).join('')}</div>`;
+}
+
+// How much history the chat carries, against the size where something happens.
+function contextMeter(chat, limits) {
+  const context = Number(chat.detail && chat.detail.context) || 0;
+  const compact = Number(limits.autoCompact) > 0 && chat.tool !== 'copilot';
+  const mark = compact ? Math.max(100000, Number(limits.autoCompact)) : Number(limits.contextWarn) || 0;
+  if (!context || !mark) return '';
+  const [state] = level(context, mark);
+  return `<div class="meter ${state}"><div class="head"><span>Chat memory (context)</span><span><b>${short(context)}</b> `
+    + `<span class="muted">tokens, ${compact ? 'auto-compacts near' : 'warning at'} ${short(mark)}</span></span></div>`
+    + `${bar(context, mark, state)}</div>`;
+}
+
+// The latest chat: what is left, and what to do about it.
+function hero(chat, limits, now) {
   if (!chat) {
-    return '<section class="card hero"><div><h2>No chats yet</h2>'
-      + '<div class="muted">Send a prompt in a Claude Code, Codex or Copilot chat and it will show up here.</div></div></section>';
+    return '<section class="card hero"><h2>No chats yet</h2>'
+      + '<div class="muted">Send a prompt in a Claude Code, Codex or Copilot chat and it will show up here.</div></section>';
   }
+  const limit = limits.limit;
   const used = Number(chat.turns) || 0;
   const [state, word] = level(used, limit, Boolean(chat.blocked));
   const left = Math.max(0, limit - used);
@@ -58,19 +77,38 @@ function hero(chat, limit, now) {
     headline = `${plural(left, 'turn')} left in this chat`;
     advice = state === 'near' ? 'Wrap up soon, then continue in a new chat.' : 'You have room to keep going.';
   }
-  const round = 2 * Math.PI * 52;
-  const share = limit > 0 ? Math.min(1, state === 'full' ? 1 : used / limit) : 0;
   const facts = [folder(chat.project), TOOLS[chat.tool] || chat.tool, when(chat.updated, now),
     chat.tokens ? `${short(chat.tokens)} tokens` : '', chat.tokens && (chat.cost || !chat.costPartial) ? `about ${money(chat.cost, chat.costPartial)}` : ''];
   return `<section class="card hero ${state}">
-<svg viewBox="0 0 120 120" width="128" height="128" role="img" aria-label="${used}${limit > 0 ? ` of ${limit}` : ''} turns used">
-<circle class="rail" cx="60" cy="60" r="52"/>
-<circle class="arc" cx="60" cy="60" r="52" stroke-dasharray="${(share * round).toFixed(1)} ${round.toFixed(1)}" transform="rotate(-90 60 60)"/>
-<text x="60" y="62" class="num">${used}</text><text x="60" y="82" class="of">${limit > 0 ? `of ${limit}` : 'turns'}</text>
-</svg>
-<div><span class="badge">${word}</span><h2>${headline}</h2><div>${advice}</div>
-<div class="chips">${facts.filter(Boolean).map((f) => `<span>${escape(f)}</span>`).join('')}</div></div>
+<div class="head"><span class="eyebrow">Latest chat</span><span class="badge">${word}</span></div>
+<h2>${headline}</h2><div>${advice}</div>
+${pips(state === 'full' && limit > 0 ? limit : used, limit)}
+<div class="muted">${used}${limit > 0 ? ` of ${limit}` : ''} turns used</div>
+${contextMeter(chat, limits)}
+<div class="chips">${facts.filter(Boolean).map((f) => `<span>${escape(f)}</span>`).join('')}</div>
 </section>`;
+}
+
+// The habits that cost the most, each with one thing to do.
+function actions(chats) {
+  const { measured, findings } = coach(chats);
+  const cards = findings.slice(0, 4).map((item, i) => '<div class="card action">'
+    + `<div class="head"><span class="rank">${i + 1}</span><b>${escape(item.cost)}</b></div>`
+    + `<h3>${escape(item.action)}</h3><div>${escape(item.tip)}</div>`
+    + `<div class="muted">${escape(item.title)}: ${escape(item.seen)}</div></div>`).join('');
+  if (!cards) {
+    return `<h4>Do this next</h4><div class="muted">${measured ? 'Nothing stands out in your recorded chats.'
+      : 'Token details appear after your next reply.'}</div>`;
+  }
+  return `<h4>Do this next</h4><div class="actions">${cards}</div><div class="muted note">From ${plural(measured, 'chat')}. `
+    + 'Amounts are estimates at list prices. They can overlap, and not all of it is avoidable.</div>';
+}
+
+// Tiny columns under a number: the last 14 days.
+function spark(values) {
+  const max = Math.max(...values);
+  if (!max) return '';
+  return `<div class="spark" title="Turns per day, last 14 days">${values.map((v) => `<i style="height:${Math.max(6, (100 * v) / max)}%"></i>`).join('')}</div>`;
 }
 
 const stat = (label, value, note, extra = '') => `<div class="card stat"><div class="muted">${escape(label)}</div>`
@@ -103,20 +141,6 @@ function projects(chats) {
   return '<section class="card"><div class="head"><h3>Top projects</h3><span class="muted">turns</span></div>'
     + (rows.length ? rows.map(([name, value]) => `<div class="project"><div class="head"><span>${escape(name)}</span>`
       + `<b>${value}</b></div>${bar(value, max, 'ok')}</div>`).join('') : '<div class="muted">Nothing yet.</div>')
-    + '</section>';
-}
-
-function coaching(chats) {
-  const { measured, findings } = coach(chats);
-  const tips = findings.slice(0, 4).map((item) => `<div class="tip"><div class="head"><b>${escape(item.title)}</b>`
-    + `<b>${escape(item.cost)}</b></div><div class="muted">${escape(item.seen)}</div>`
-    + `<div>${escape(item.tip)}</div></div>`).join('');
-  const empty = measured ? 'Nothing stands out in your recorded chats.'
-    : 'Token details appear after your next reply.';
-  return '<section class="card list"><div class="head"><h3>Where your tokens go</h3>'
-    + `<span class="muted">from ${plural(measured, 'chat')}</span></div>`
-    + (tips ? `${tips}<div class="muted">Amounts are estimates at list prices. They can overlap, `
-      + 'and not all of it is avoidable.</div>' : `<div class="muted">${empty}</div>`)
     + '</section>';
 }
 
@@ -175,8 +199,9 @@ function render(usage, sessions, limits, now = new Date(), plan = {}, calls = []
   const week = span(0);
   const before = span(7);
   const trend = !before ? 'No turns the week before'
-    : week === before ? 'Same as the week before'
-      : `${week > before ? '↑' : '↓'} ${Math.abs(Math.round((100 * (week - before)) / before))}% on the week before`;
+    : week === before ? 'Same as the week before' : `${change(week, before)} on the week before`;
+  const recent = Array.from({ length: 14 }, (_, i) => total(days[daysAgo(now, 13 - i)]));
+  const drawn = charts({ days }, chats, limits, now);
   const [todayState] = level(today, limits.dailyWarn);
   const blocked = chats.filter((chat) => chat.blocked).length;
   const month = dayKey(now).slice(0, 7);
@@ -206,11 +231,11 @@ function render(usage, sessions, limits, now = new Date(), plan = {}, calls = []
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TurnKeeper Dashboard</title>
 <style>
-body{--claude:#257de0;--copilot:#f47230;--codex:#00b894;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
+body{color-scheme:light;--claude:#257de0;--copilot:#f47230;--codex:#00b894;--c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--good:#1a8f4c;--warn:#b97a00;--bad:#d03b3b;
 --line:var(--vscode-widget-border,#8883);--panel:var(--vscode-editorWidget-background,#f7f7f8);
 font-family:var(--vscode-font-family,system-ui);font-size:13px;line-height:1.45;color:var(--vscode-foreground,#222);
 max-width:920px;margin:0 auto;padding:24px 20px}
-body.vscode-dark{--claude:#338ced;--copilot:#e76624;--codex:#00a888;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
+body.vscode-dark{color-scheme:dark;--claude:#338ced;--copilot:#e76624;--codex:#00a888;--c1:#338ced;--c2:#e76624;--c3:#00a888;--c4:#d28e05;--good:#3fbf77;--warn:#e0a52e;--bad:#f06a6a}
 h1,h2,h3{margin:0} h1{font-size:22px} h2{font-size:22px;margin:6px 0 2px} h3{font-size:13px}
 .muted{color:var(--vscode-descriptionForeground,#666);font-size:12px}
 .head{display:flex;justify-content:space-between;align-items:center;gap:12px}
@@ -218,14 +243,26 @@ header{margin-bottom:18px}
 .button{text-decoration:none;font-size:12px;padding:6px 14px;border-radius:6px;background:var(--vscode-button-background,#257de0);color:var(--vscode-button-foreground,#fff)}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
 .ok{--tone:var(--claude)} .near{--tone:var(--warn)} .full{--tone:var(--bad)} .off{--tone:var(--line)}
-.hero{display:flex;align-items:center;gap:24px;flex-wrap:wrap}
-.hero.ok{--tone:var(--good)}
-.rail,.arc{fill:none;stroke-width:11} .rail{stroke:var(--line)} .arc{stroke:var(--tone);stroke-linecap:round}
-svg text{fill:currentColor;text-anchor:middle} svg .num{font-size:32px;font-weight:700} svg .of{font-size:12px;opacity:.7}
+.hero{border-left:4px solid var(--tone);padding:20px} .hero.ok{--tone:var(--good)} .hero h2{font-size:28px}
+.eyebrow,h4{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--vscode-descriptionForeground,#666)}
+h4{margin:28px 0 0}
+.pips{display:flex;gap:4px;margin:14px 0 4px} .pips i{flex:1;height:18px;border-radius:4px;background:var(--line)} .pips i.used{background:var(--tone)}
+.hero>.track{margin:14px 0 4px} .meter{margin-top:14px} .meter .track{margin-top:4px}
+.actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:10px}
+.action{display:flex;flex-direction:column;gap:6px}
+.rank{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;border:1px solid var(--c1);font-size:11px;font-weight:700}
+.spark{display:flex;align-items:flex-end;gap:2px;height:24px;margin:4px 0} .spark i{flex:1;background:var(--c1);border-radius:1px}
+.say{margin:6px 0 4px} .note{margin-top:8px}
+.stack{display:flex;gap:2px;height:16px;margin:10px 0;border-radius:4px;overflow:hidden} .stack i{min-width:2px}
+.part{margin-top:8px}
+.calendar{display:flex;gap:8px;margin-top:6px;overflow-x:auto}
+.weekdays{display:grid;grid-template-rows:repeat(7,16px);gap:3px;padding-top:18px;font-size:10px;line-height:16px}
+.months{display:grid;grid-template-columns:repeat(13,16px);gap:3px;height:18px;font-size:10px;white-space:nowrap}
+.scale{margin-top:4px} .worse{color:var(--bad)} .better{color:var(--good)}
 .badge{display:inline-block;white-space:nowrap;font-size:11px;font-weight:600;padding:1px 9px;border-radius:10px;border:1px solid var(--tone)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
 .chips span{font-size:12px;padding:2px 10px;border-radius:10px;border:1px solid var(--line)}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:10px 0 0}
 .big{font-size:28px;font-weight:700;margin:2px 0}
 .split{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px}
 @media (max-width:640px){.split{grid-template-columns:minmax(0,1fr)}}
@@ -242,29 +279,27 @@ i.claude{background:var(--claude)} i.copilot{background:var(--copilot)} i.codex{
 .fill{height:6px;border-radius:4px;background:var(--tone)}
 .project{margin-top:12px} .project span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .project .track{margin-top:4px}
-section.list{margin-top:12px}
+section.list{margin-top:12px} h4+section.card,h4+.pair{margin-top:10px} .pair section.list{margin-top:0} .pair{margin-top:12px}
 .scroll{overflow-x:auto} table{border-collapse:collapse;width:100%;margin-top:6px}
 th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
 tr:last-child td{border-bottom:0}
 th{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--vscode-descriptionForeground,#666)}
 .num{text-align:right;font-variant-numeric:tabular-nums}
 .turns span{display:inline-block;width:28px;font-variant-numeric:tabular-nums} .turns .track{display:inline-block;width:80px;vertical-align:middle}
-.tip{padding:10px 0;border-bottom:1px solid var(--line)} .tip:last-of-type{margin-bottom:8px}
 .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
-.heatmap{display:grid;grid-template-rows:repeat(7,16px);grid-auto-flow:column;grid-auto-columns:16px;gap:3px;margin:10px 0;overflow-x:auto}
+.heatmap{display:grid;grid-template-rows:repeat(7,16px);grid-auto-flow:column;grid-auto-columns:16px;gap:3px;margin:0 0 10px}
 .heatmap i,.legend i[class^=heat]{border-radius:2px;background:var(--c1)}
 .legend i[class^=heat]{margin-right:3px}
 .heatmap i.heat0,.legend i.heat0{background:var(--line)} i.heat1{opacity:.3} i.heat2{opacity:.5} i.heat3{opacity:.75}
 .columns{display:flex;gap:2px;height:100px;margin:6px 0;border-bottom:1px solid var(--line)}
 .columns div{flex:1;display:flex;align-items:flex-end;min-width:0}
-.columns i{width:100%;background:var(--c1);border-radius:3px 3px 0 0}
+.columns i{width:100%;background:var(--c1);border-radius:3px 3px 0 0;opacity:.6} .columns i.peak{opacity:1}
 .columns div:hover,.heatmap i:hover{outline:1px solid var(--vscode-focusBorder,#888)}
 summary{cursor:pointer}
 .calls{max-height:280px;overflow:auto} td.target{max-width:320px;overflow:hidden;text-overflow:ellipsis;font-family:var(--vscode-editor-font-family,monospace)}
-.donut{display:flex;align-items:center;gap:18px;margin-top:10px} .donut>div{flex:1;min-width:0;font-size:12px}
-.slice{fill:none;stroke-width:14}
 .key{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
 .trend{width:100%;height:130px;margin-top:8px;display:block}
+.trend polygon{fill:var(--c1);opacity:.14}
 .trend polyline{fill:none;stroke:var(--c1);stroke-width:2;vector-effect:non-scaling-stroke}
 .trend line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
 .trend .warnline{stroke:var(--warn);stroke-dasharray:4 4}
@@ -274,36 +309,45 @@ summary{cursor:pointer}
 <body>
 <header class="head"><div><h1>TurnKeeper</h1><div class="muted">Your usage on this computer</div></div>
 <a class="button" href="command:turnkeeper.openSettings">Change limits</a></header>
-${hero(chats[0], limits.limit, now)}
+${hero(chats[0], limits, now)}
+${actions(chats)}
+<h4>How much</h4>
 <div class="stats">
 ${stat('Turns today', today, limits.dailyWarn > 0 ? `Warning at ${limits.dailyWarn}` : 'No daily warning',
     limits.dailyWarn > 0 ? bar(today, limits.dailyWarn, todayState) : '')}
-${stat('Last 7 days', week, trend)}
+${stat('Last 7 days', week, trend, spark(recent))}
 ${stat('Tokens', short(sum(chats, 'tokens')), 'Chats on record')}
 ${stat('Estimated cost', money(sum(chats, 'cost')), 'Chats on record, not your bill')}
 ${stat('This month', money(spent), budget > 0 ? `Budget $${budget}` : 'No monthly budget',
     budget > 0 ? bar(spent, budget, level(spent, budget)[0]) : '')}
 </div>
-${toolCalls(calls, now)}
-<div class="split">
-${activity(days, now)}
-${projects(chats)}
-</div>
 ${planLimits(plan, now)}
 ${planLimits(codexPlan, now, 'Codex')}
+<h4>When you work</h4>
+${activity(days, now)}
+${drawn.calendar}
+<h4>Where it goes</h4>
+${drawn.spend}
+${drawn.daily}
+<div class="pair">${projects(chats)}${drawn.tools}</div>
+<h4>Keeping chats lean</h4>
+${drawn.context}
 ${contextParts(chats)}
-${coaching(chats)}
-${charts({ days }, chats, limits, now)}
+${drawn.habits}
+<h4>History</h4>
 <section class="card list"><div class="head"><h3>Recent chats</h3>
 <span class="muted">${plural(chats.length, 'chat')} recorded · ${blocked} blocked · ${plural(allTurns, 'turn')} in total</span></div>
 <div class="scroll"><table>
 <tr><th>Project</th><th>Tool</th><th>Turns</th><th class="num">Tokens</th><th class="num">Cost</th><th>Status</th></tr>
 ${table}
 </table></div></section>
+${toolCalls(calls, now)}
+<h4>Your settings</h4>
 <section class="card list"><h3>Limits and warnings</h3><div class="rules">
 ${rule('Turns per chat', limits.limit, limits.limit, 'Blocks further prompts in that chat.')}
 ${rule('Warn at turn', limits.warnAt, limits.warnAt, 'Warns and asks for a handoff summary.')}
 ${rule('Context warning', limits.contextWarn, `${short(limits.contextWarn)} tokens`, 'Warns once. Claude Code and Codex.')}
+${rule('Auto-compact', limits.autoCompact, `${short(limits.autoCompact)} tokens`, 'Compacts the chat near this size. Claude Code and Codex.')}
 ${rule('Cold cache check', limits.cacheWarn ? 1 : 0, 'On', 'Stops one prompt after the cache expires. Claude Code only.')}
 ${rule('Tokens per chat', limits.tokenLimit, short(limits.tokenLimit), 'Optional budget, off unless you set it. Claude Code and Codex.')}
 ${rule('Cost per chat', limits.costLimit, `$${limits.costLimit}`, 'Optional budget, off unless you set it. Claude Code only.')}

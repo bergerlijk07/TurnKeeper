@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Redesigned dashboard: turn and context meters, "Do this next" cards, sections and chart takeaways.
+- Optional auto-compaction by context size for Claude Code and Codex, with a warning before it.
+
 ## 1.2.0
 - Codex support: turn limits, handoff files, tool calls, tokens, plan limits and past chats.
 - A live list of tool calls on the dashboard.

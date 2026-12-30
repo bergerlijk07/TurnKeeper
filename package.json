@@ -133,12 +133,20 @@
             "markdownDescription": "Suggest `/compact` or a new chat once a Claude Code or Codex chat's context reaches this many tokens. Default `150000`; `0` is off.",
             "order": 0
           },
+          "turnkeeper.autoCompact": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "scope": "application",
+            "markdownDescription": "Make Claude Code and Codex compact a chat automatically near this many context tokens, with a warning at 80%. At least `100000`; `150000` is a sensible value. `0` (default) is off. A value you set yourself is left alone.",
+            "order": 1
+          },
           "turnkeeper.cacheWarn": {
             "type": "boolean",
             "default": true,
             "scope": "application",
             "markdownDescription": "After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead. Claude Code only.",
-            "order": 1
+            "order": 2
           }
         }
       },

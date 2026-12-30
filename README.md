@@ -9,6 +9,8 @@ An independent project, not affiliated with Anthropic, OpenAI, GitHub or Microso
 - Warns on daily and all-time turn counts. Turns are not tokens or cost.
 - Dashboard (the **Dashboard** button in the status bar, or **TurnKeeper: Dashboard**): the limits that are set, totals, turns per day and recent chats, read from your own machine.
 - Coaching (on the dashboard): where tokens went, such as long history, cache rebuilds or repeated prompts, and what to do about it.
+- The dashboard reads top to bottom: what is left in the latest chat, what to do next, then usage, costs
+  and history. Each chart has a one-line takeaway.
 - Dashboard graphs: 13-week activity, cost and tokens per day, cost by token type and model, context
   per reply, most used tools and this week against last week. The token type and tool charts are Claude Code only.
 - On startup, imports Claude Code and VS Code Copilot chats from the last 90 days that are still on your computer, so the
@@ -28,6 +30,11 @@ An independent project, not affiliated with Anthropic, OpenAI, GitHub or Microso
 - Shows Claude plan limits. Claude Code reports them only through its status line, so TurnKeeper adds one
   if you have none (not on Windows). Claude Pro, Max and similar plans only.
 - Warns once when a chat's context reaches 150,000 tokens (Claude Code only).
+- Can compact a long chat automatically (**Auto Compact**, off by default). Set a size in tokens, at least
+  100,000, and TurnKeeper writes it to Claude Code's `autoCompactWindow` and Codex's
+  `model_auto_compact_token_limit`. It warns once at 80% of that size, when you send a prompt, so one very
+  long reply can reach compaction without a warning. A value you set yourself is not changed. Start a new
+  chat after changing it.
 - After a long break, stops a prompt once if the cache has expired and the context is large
   (Claude Code only). Send it again to go ahead.
 - Status bar meter: this chat's turn out of the limit (or just the limit before a chat starts), and today's total. Hover to see the limits that are set; click it to open the dashboard. Warns on the last turn.
@@ -44,7 +51,7 @@ Codex runs a new hook only after you trust it: run `/hooks` in Codex (or Setting
 once, and again whenever the hook command changes.
 
 - Works: turn counts and limits, handoff files and loading the last one, tool call list, tokens, context
-  size and warning, token limit, plan limits, and import of past chats.
+  size and warning, auto-compaction, token limit, plan limits, and import of past chats.
 - Not available: cost estimates (no Codex prices are built in, so it shows a dash), the cost limit, output
   trimming, the cold cache check, compaction guidance and the status line.
 - Continue in New Chat opens a new Codex chat and puts the handoff prompt on your clipboard.
