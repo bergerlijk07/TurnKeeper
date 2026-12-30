@@ -14,9 +14,9 @@ Not checked: behavior inside real VS Code with real Claude Code and Copilot chat
 Exit: every item behaves as the README says, or the README is changed to match.
 
 ## Phase 2: Harden (Claude)
-- [ ] Do not create `.handoffs/` in a project until a handoff is needed.
+- [x] Do not create `.handoffs/` in a project until a handoff is needed.
 - [x] Setting to turn off saving prompt text.
-- [ ] Clear message when `python3` is missing.
+- [x] Clear message when `python3` is missing.
 - [ ] Remove hooks automatically on extension uninstall.
 - [ ] Run the tests on macOS and Linux in GitHub Actions.
 - [ ] Declare supported platforms. Windows stays out of 1.0.
@@ -25,7 +25,7 @@ Exit: tests pass on both systems.
 ## Phase 3: Listing (You decide, Claude writes)
 - [ ] Decide publisher ID, extension name and license.
 - [ ] Public GitHub repository; `repository` field in the manifest.
-- [ ] LICENSE, CHANGELOG, 128x128 PNG icon, screenshots.
+- [ ] LICENSE and screenshots (CHANGELOG and 128x128 icon are done).
 - [ ] Package with `npx @vscode/vsce package`.
 Exit: package builds with no warnings.
 

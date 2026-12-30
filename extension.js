@@ -3,7 +3,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { render } = require('./dashboard');
+const { render, limitsFor } = require('./dashboard');
 
 const HOME_DIR = path.join(os.homedir(), '.turnkeeper');
 const SCRIPT = path.join(HOME_DIR, 'turn_limit.py');
@@ -16,7 +16,8 @@ const CODEX_LIMITS = path.join(HOME_DIR, 'limits-codex.json');
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
 const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications',
   'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'autoCompact', 'cacheWarn',
-  'autoHandoff', 'compactGuide', 'trimOutput', 'monthlyBudget', 'toolLog'];
+  'autoHandoff', 'compactGuide', 'trimOutput', 'monthlyBudget', 'toolLog',
+  'handoffDays', 'compactReset', 'projectLimits'];
 
 const settings = () => vscode.workspace.getConfiguration('turnkeeper');
 const installed = () => fs.existsSync(COPILOT) && fs.existsSync(SCRIPT);
@@ -101,12 +102,20 @@ function saveConfig(extensionId) {
   fs.writeFileSync(CONFIG, JSON.stringify(values, null, 2));
 }
 
-function runScript(context, flag) {
+// Folders are compared by their real paths, as the hook does.
+const projectLimits = () => Object.fromEntries(Object.entries(settings().get('projectLimits') || {})
+  .map(([folder, values]) => [real(folder.replace(/^~(?=$|[\\/])/, os.homedir())), values]));
+
+function runScript(context, ...args) {
   const script = path.join(context.extensionPath, 'turn_limit.py');
   return new Promise((resolve, reject) => {
     const python = process.platform === 'win32' ? 'python' : 'python3';
-    execFile(python, ['-X', 'utf8', script, flag], (error, stdout, stderr) =>
-      error ? reject(new Error(stderr || error.message)) : resolve(stdout.trim()));
+    execFile(python, ['-X', 'utf8', script, ...args], (error, stdout, stderr) => {
+      if (!error) return resolve(stdout.trim());
+      return reject(new Error(error.code === 'ENOENT'
+        ? `${python} was not found. Install Python 3, then restart VS Code.`
+        : stderr || error.message));
+    });
   });
 }
 
@@ -126,7 +135,10 @@ function activate(context) {
   const drawDashboard = () => {
     if (!panel) return;
     const limits = Object.fromEntries(KEYS.map((key) => [key, settings().get(key)]));
-    const html = render(readJson(USAGE, { total: 0, days: {} }), readJson(SESSIONS, {}), limits,
+    limits.projectLimits = projectLimits();
+    const sessions = readJson(SESSIONS, {});
+    for (const chat of Object.values(sessions)) chat.gone = !chat.handoff || !fs.existsSync(chat.project);
+    const html = render(readJson(USAGE, { total: 0, days: {} }), sessions, limits,
       new Date(), readJson(LIMITS, {}), readCalls(), readJson(CODEX_LIMITS, {}));
     if (html === drawn) return;
     drawn = html;
@@ -140,7 +152,11 @@ function activate(context) {
     const on = installed() && settings().get('enabled');
     let chat = latestChat();
     if (chat && Date.now() - new Date(chat.updated) > 12 * 3600 * 1000) chat = undefined;
-    const limit = settings().get('limit');
+    const own = limitsFor(chat, {
+      limit: settings().get('limit'), warnAt: settings().get('warnAt'), tokenLimit: settings().get('tokenLimit'),
+      costLimit: settings().get('costLimit'), projectLimits: projectLimits(),
+    });
+    const { limit } = own;
     const meter = chat
       ? `Turn ${chat.turns}${limit > 0 ? ` of ${limit}` : ''} · `
       : `Limit: ${limit > 0 ? limit : 'off'} · `;
@@ -148,9 +164,7 @@ function activate(context) {
     const spent = chat && chat.tokens
       ? `This chat: ${short(chat.tokens)} tokens${chat.cost || !chat.costPartial ? `, about $${chat.cost.toFixed(2)}${chat.costPartial ? ' or more' : ''}` : ''}. ` : '';
     const at = (value, text = value) => (value > 0 ? text : 'off');
-    const warnAt = settings().get('warnAt');
-    const tokens = settings().get('tokenLimit');
-    const cost = settings().get('costLimit');
+    const { warnAt, tokenLimit: tokens, costLimit: cost } = own;
     status.tooltip = [
       `${spent}${count} turns today, ${usage.total} in total.`,
       `Turn limit: ${at(limit)} (warn at ${at(warnAt)})`,
@@ -166,9 +180,9 @@ function activate(context) {
     drawDashboard();
   };
 
-  const run = async (flag) => {
+  const run = async (...args) => {
     try {
-      const text = await runScript(context, flag);
+      const text = await runScript(context, ...args);
       output.appendLine(text);
       return text;
     } catch (error) {
@@ -198,11 +212,85 @@ function activate(context) {
     }
   };
 
+  // Writes the chat's handoff file, which short chats do not have yet.
+  const writeHandoff = async (id) => {
+    try {
+      return JSON.parse(await runScript(context, '--handoff', id));
+    } catch (error) {
+      output.appendLine(error.message);
+      return undefined;
+    }
+  };
+
   const continueChat = async (chat = latestChat()) => {
+    if (chat && chat.id && !fs.existsSync(chat.handoff)) await writeHandoff(chat.id);
     if (!chat || !fs.existsSync(chat.handoff)) {
-      return vscode.window.showInformationMessage('No handoff for this project yet. Send a prompt in a chat first.');
+      return vscode.window.showInformationMessage('No handoff for this chat. TurnKeeper keeps none for imported or removed chats.');
     }
     return openChat(chat.tool, `Read the handoff file at "${chat.handoff}" and continue from where it left off.`);
+  };
+
+  const chatById = (id) => {
+    const chats = readJson(SESSIONS, {});
+    return Object.prototype.hasOwnProperty.call(chats, id) ? { id, ...chats[id] } : undefined;
+  };
+
+  // A hook cannot send a message, so the request goes on the clipboard for you to paste.
+  let waiting; // stops the last watch for a summary
+  const handoffNow = async () => {
+    const chat = latestChat();
+    const files = chat && await writeHandoff(chat.id);
+    if (!files) return vscode.window.showInformationMessage('No chat to hand off yet. Send a prompt first.');
+    // The mark keeps it from counting as a turn or being blocked.
+    await vscode.env.clipboard.writeText(`[turn-limit] Write a handoff summary to ${files.summary} with these headings: `
+      + 'Goal, Done, Decisions and why, Open problems, Next steps, Key files. Do not include passwords, keys or tokens.');
+    if (waiting) waiting();
+    const watch = async (now) => {
+      if (!now.mtimeMs || now.mtimeMs < started) return;
+      waiting();
+      const choice = await vscode.window.showInformationMessage('TurnKeeper: the handoff summary is written.', 'Continue in New Chat');
+      if (choice) await continueChat(chat);
+    };
+    const started = Date.now() - 1000;
+    fs.watchFile(files.summary, { interval: 2000 }, watch);
+    waiting = () => { fs.unwatchFile(files.summary, watch); waiting = undefined; };
+    return vscode.window.showInformationMessage('TurnKeeper: paste into your current chat and send, to get a handoff summary.');
+  };
+  context.subscriptions.push({ dispose: () => { if (waiting) waiting(); } });
+
+  const continueFrom = async (id) => {
+    if (typeof id === 'string') {
+      const chat = chatById(id);
+      return chat ? continueChat(chat) : vscode.window.showInformationMessage('That chat is no longer on record.');
+    }
+    const items = Object.entries(readJson(SESSIONS, {}))
+      .filter(([, chat]) => chat.handoff && !chat.imported)
+      .sort((a, b) => b[1].updated.localeCompare(a[1].updated))
+      .map(([key, chat]) => ({ id: key, label: path.basename(chat.project),
+        description: `${chat.updated.slice(0, 16).replace('T', ' ')} · ${chat.turns} turns`, detail: key }));
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Continue from which chat?' });
+    return pick ? continueChat(chatById(pick.id)) : undefined;
+  };
+
+  const setProjectLimits = async () => {
+    const folder = (vscode.workspace.workspaceFolders || [])[0];
+    if (!folder) return vscode.window.showInformationMessage('Open a folder first.');
+    const key = real(folder.uri.fsPath);
+    const all = { ...projectLimits() };
+    const values = {};
+    for (const [name, label] of [['warnAt', 'Warn at turn'], ['limit', 'Turn limit']]) {
+      const given = await vscode.window.showInputBox({
+        prompt: `${label} for ${path.basename(key)}. 0 is off, empty uses your usual setting.`,
+        value: String((all[key] || {})[name] ?? ''),
+        validateInput: (text) => (/^\d*$/.test(text) ? undefined : 'Enter a whole number.'),
+      });
+      if (given === undefined) return undefined; // cancelled
+      if (given) values[name] = Number(given);
+    }
+    const kept = { ...all[key], warnAt: undefined, limit: undefined, ...values };
+    for (const name of Object.keys(kept)) if (kept[name] === undefined) delete kept[name];
+    if (Object.keys(kept).length) all[key] = kept; else delete all[key];
+    return settings().update('projectLimits', all, vscode.ConfigurationTarget.Global);
   };
 
   // The link in a blocked message. Any web page can open it, so it only takes a
@@ -221,7 +309,7 @@ function activate(context) {
   const offer = async (quiet) => {
     const chat = latestChat();
     if (!chat) return;
-    for (const kind of ['blocked', 'nudge']) {
+    for (const kind of ['blocked', 'nudge', 'heavy']) {
       const key = `${chat.id} ${kind} ${chat[kind]}`;
       if (!chat[kind] || seen.has(key)) continue;
       seen.add(key);
@@ -230,6 +318,10 @@ function activate(context) {
         const why = chat.blockReason === 'budget' ? 'Chat budget reached.' : 'Turn limit reached.';
         const choice = await vscode.window.showWarningMessage(`TurnKeeper: ${why}`, 'Continue in New Chat');
         if (choice) await continueChat(chat);
+      } else if (kind === 'heavy') {
+        const choice = await vscode.window.showInformationMessage(
+          'TurnKeeper: this chat is getting large. Hand it off and start fresh?', 'Hand Off Now');
+        if (choice) await handoffNow();
       } else {
         const choice = await vscode.window.showInformationMessage(
           'TurnKeeper: this looks like a new topic. A fresh chat would cost less.', 'Open New Chat');
@@ -241,10 +333,19 @@ function activate(context) {
   const commands = {
     install,
     continueChat: () => continueChat(),
+    continueFrom,
+    handoffNow,
+    projectLimits: setProjectLimits,
+    checkSetup: async () => {
+      const text = await run('--doctor');
+      if (text === undefined) return;
+      const doc = await vscode.workspace.openTextDocument({ content: text, language: 'markdown' });
+      await vscode.window.showTextDocument(doc);
+    },
     dashboard: () => {
       if (panel) return panel.reveal();
       panel = vscode.window.createWebviewPanel('turnkeeper.dashboard', 'TurnKeeper Dashboard',
-        vscode.ViewColumn.Active, { enableScripts: true, enableCommandUris: ['turnkeeper.openSettings'] });
+        vscode.ViewColumn.Active, { enableScripts: true, enableCommandUris: ['turnkeeper.openSettings', 'turnkeeper.continueFrom'] });
       panel.onDidDispose(() => { panel = undefined; drawn = undefined; });
       sync();
       return drawDashboard();
@@ -277,6 +378,8 @@ function activate(context) {
     showUsage: async () => { if (await run('--usage') !== undefined) output.show(); },
     openSettings: () => vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${context.extension.id}`),
     openHandoff: async () => {
+      const latest = latestChat();
+      if (latest && !fs.existsSync(latest.handoff)) await writeHandoff(latest.id); // short chats have none yet
       const files = [];
       for (const folder of vscode.workspace.workspaceFolders || []) {
         const dir = path.join(folder.uri.fsPath, '.handoffs');

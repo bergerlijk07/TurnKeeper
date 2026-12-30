@@ -14,6 +14,8 @@ Remove the hooks:          python3 turn_limit.py --uninstall
 Show usage counts:         python3 turn_limit.py --usage
 Show the last 7 days:      python3 turn_limit.py --report
 Suggest a turn limit:      python3 turn_limit.py --recommend
+Check the setup:           python3 turn_limit.py --doctor
+Write a chat's handoff:    python3 turn_limit.py --handoff SESSION_ID
 Import past chats:         python3 turn_limit.py --import
 Refresh Copilot totals:    python3 turn_limit.py --sync
 """
@@ -104,6 +106,42 @@ KEEP_CALLS = 300
 TARGETS = ("command", "file_path", "filePath", "path", "pattern", "query", "url", "urls", "description")
 
 
+HANDOFF_DAYS = number("TURN_HANDOFF_DAYS", "handoffDays", 90)  # 0 keeps them forever
+COMPACT_RESET = SETTINGS.get("compactReset", False) is True
+SEEN = Path.home() / ".turnkeeper" / "seen.json"  # when each agent's hook last ran
+STATE = Path.home() / ".turnkeeper" / "state"  # one file per chat
+
+
+def same_path(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def project_limits(root):
+    """Your limits for the closest listed folder. They come from your settings, never the project."""
+    listed = SETTINGS.get("projectLimits")
+    here, best = same_path(root), ("", {})
+    for folder, values in (listed.items() if isinstance(listed, dict) else []):
+        key = same_path(os.path.expanduser(folder))
+        if isinstance(values, dict) and (here == key or here.startswith(key.rstrip(os.sep) + os.sep)) \
+                and len(key) > len(best[0]):
+            best = (key, values)
+    return best[1]
+
+
+def use_project_limits(root):
+    global WARN, LIMIT, TOKEN_LIMIT, COST_LIMIT
+    values = project_limits(root)
+
+    def pick(key, current, kind):
+        try:
+            return kind(values[key])
+        except (KeyError, TypeError, ValueError):
+            return current
+
+    WARN, LIMIT = pick("warnAt", WARN, int), pick("limit", LIMIT, int)
+    TOKEN_LIMIT, COST_LIMIT = pick("tokenLimit", TOKEN_LIMIT, int), pick("costLimit", COST_LIMIT, float)
+
+
 def next_step(sid, doc):
     """What a blocked user can do. The link needs the VS Code extension."""
     manual = f"start a new chat and attach {doc}"
@@ -142,12 +180,18 @@ SECRETS = [re.compile(p, f) for p, f in (
     (r"\bAIza[A-Za-z0-9_-]{30,}", 0),
     (r"\bxox[abprs]-[A-Za-z0-9-]{10,}", 0),
     (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", 0),
+    (r"\bnpm_[A-Za-z0-9]{30,}", 0),
+    (r"\bglpat-[A-Za-z0-9_-]{20,}", 0),
 )]
 BEARER = re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/-]{12,}=*", re.I)
+AUTH_HEADER = re.compile(r"\b(Authorization[\"']?\s*:\s*[\"']?(?:Basic|Token))\s+[A-Za-z0-9._~+/-]{8,}=*", re.I)
+# curl -u name:password. All digits is left alone, as in docker's -u 1000:1000.
+USER_FLAG = re.compile(r"""((?<!\S)(?:-u|--user)(?:\s+|=)["']?[^\s:"']+:)(?!\d+\b)(?!\[hidden\])[^\s"']+""")
 URL_LOGIN = re.compile(r"(://[^/\s:@]+:)[^/\s@]+(@)")
 # name=value, name: value, "name is value". Plain numbers are left alone.
 ASSIGNED = re.compile(
-    r"""((?:password|passwd|passcode|pwd|secret|token|api[_-]?key|access[_-]?key)"""
+    r"""((?:password|passwd|passcode|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"""
+    r"""|(?-i:_PASS(?![A-Za-z]))|(?:db|smtp|mysql|redis)_pass(?![a-z]))"""
     r"""[A-Za-z0-9_]*["']?(?:\s*[:=]\s*|\s+is\s+))(?!\d+\b)(?!\[hidden\])"""
     r"""("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;]{6,})""", re.I)
 
@@ -156,6 +200,8 @@ def redact(text):
     for pattern in SECRETS:
         text = pattern.sub("[hidden]", text)
     text = BEARER.sub(r"\1 [hidden]", text)
+    text = AUTH_HEADER.sub(r"\1 [hidden]", text)
+    text = USER_FLAG.sub(r"\1[hidden]", text)
     text = URL_LOGIN.sub(r"\1[hidden]\2", text)
     return ASSIGNED.sub(r"\1[hidden]", text)
 
@@ -220,6 +266,7 @@ def transcript_usage(path):
     subagents, peak, rebuilds, replies, models = 0.0, 0, 0, 0, {}
     days, timeline = {}, []  # day -> [tokens, dollars, rebuilds, big results]
     context, last_reply, lifetime, last_model = 0, 0, 300, ""
+    start, dropped, compact_saved = 0, 0, 0.0
     for main, stamp, message in messages.values():
         use = message["usage"]
         fresh = use.get("input_tokens") or 0
@@ -246,6 +293,14 @@ def transcript_usage(path):
         price = PRICES.get(model)
         if model == "claude-haiku-5-5" and fresh + write + read > 100_000:
             price = HAIKU_LONG
+        size = fresh + write + read
+        if main and size:
+            start = start or size
+            # A context that halves was compacted. Each later reply re-reads that much less.
+            if len(timeline) > 1 and timeline[-2] >= COLD_CONTEXT and size < timeline[-2] / 2:
+                dropped += timeline[-2] - size
+            if dropped and price:
+                compact_saved += dropped * price[3] / 1_000_000
         if price:
             parts = {"input": fresh * price[0], "write": (write - hour) * price[1] + hour * price[2],
                      "read": read * price[3], "output": out * price[4]}
@@ -270,7 +325,8 @@ def transcript_usage(path):
                   days={name: [t, round(c, 4), r, b] for name, (t, c, r, b) in days.items()},
                   tools={name: names.count(name) for name in set(names)},
                   timeline=timeline[-60:], context=context, lastReply=last_reply,
-                  lifetime=lifetime, lastModel=last_model)
+                  lifetime=lifetime, lastModel=last_model, start=start, replies=replies,
+                  compactSaved=round(compact_saved, 4))
     return tokens, cost, unpriced, detail
 
 
@@ -387,6 +443,13 @@ def record(sid, root, tool, state, doc, **extra):
         else:  # Copilot's totals come from its chat files (--sync), so leave them alone
             for key, value in totals.items():
                 entry.setdefault(key, value)
+        previous = sessions.get(entry.get("from")) or {}
+        detail = entry.get("detail") or {}
+        price = PRICES.get(detail.get("lastModel"))
+        if previous and price and detail.get("start"):
+            # What the earlier chat would have re-read on each of this chat's replies.
+            extra_context = max(0, (previous.get("detail") or {}).get("context", 0) - detail["start"])
+            entry["freshSaved"] = round(extra_context * detail.get("replies", 0) * price[3] / 1_000_000, 4)
         sessions[sid] = entry
         oldest = (datetime.now() - timedelta(days=90)).isoformat()
         save_json(SESSIONS, {k: v for k, v in sessions.items() if v.get("updated", "") >= oldest})
@@ -829,6 +892,153 @@ def status_line():
     print(f"TurnKeeper - plan used: {used}" if used else "TurnKeeper")
 
 
+def came_from(sid, previous):
+    """Note that a chat carries on an earlier one, for the savings estimate."""
+    state = read_state(sid)
+    state["from"] = previous
+    save_state(sid, state)
+
+
+def read_state(sid, folder=None):
+    """A chat's counts. Before 1.3 they were kept in the project's .handoffs folder."""
+    for file in [STATE / f"{sid}.json"] + ([folder / f"{sid}.json"] if folder else []):
+        try:
+            data = json.loads(file.read_text())
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+def save_state(sid, state):
+    STATE.mkdir(parents=True, exist_ok=True)
+    save_json(STATE / f"{sid}.json", state)
+
+
+def fill_state(state):
+    for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
+                       ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
+                       ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", ""),
+                       ("contextWarned", False), ("compactWarned", False), ("coldSeen", 0),
+                       ("compacted", -1), ("alerts", {}), ("from", "")):
+        state.setdefault(key, empty)
+    return state
+
+
+def handoff_folder(root):
+    folder = root / ".handoffs"
+    folder.mkdir(exist_ok=True)
+    (folder / ".gitignore").write_text("*\n")  # prompts stay out of git
+    return folder
+
+
+def ask_for_handoff(sid):
+    """Write a chat's handoff file on request and print its path and its summary's."""
+    chat = read_sessions().get(sid)
+    state = read_state(sid, Path(chat["handoff"]).parent if chat and chat.get("handoff") else None)
+    if not chat or not state:
+        print("TurnKeeper has no notes on that chat.", file=sys.stderr)
+        return 1
+    root = Path(chat["project"])
+    if not root.is_dir():
+        print(f"The project folder {root} is gone.", file=sys.stderr)
+        return 1
+    folder = handoff_folder(root)
+    doc, summary = folder / f"handoff-{sid}.md", folder / f"summary-{sid}.md"
+    write_handoff(root, doc, summary, fill_state(state), sid)
+    print(json.dumps({"handoff": str(doc), "summary": str(summary)}))
+    return 0
+
+
+def remove_old_handoffs(folder, keep):
+    """Delete chat files TurnKeeper wrote that are older than HANDOFF_DAYS. Yours are left alone."""
+    if HANDOFF_DAYS <= 0:
+        return
+    oldest = time.time() - HANDOFF_DAYS * 86400
+    for doc in folder.glob("handoff-*.md"):
+        sid = doc.stem.removeprefix("handoff-")
+        files = [f for f in (doc, folder / f"summary-{sid}.md", folder / f"{sid}.json") if f.exists()]
+        try:
+            # Only a file with TurnKeeper's own header for this chat counts as ours.
+            with doc.open(encoding="utf-8", errors="replace") as text:
+                ours = f"Session `{sid}` \u00b7" in text.read(200)
+            if sid != keep and ours and all(f.stat().st_mtime < oldest for f in files):
+                for file in files:
+                    file.unlink(missing_ok=True)
+        except OSError:
+            pass
+    for file in STATE.glob("*.json"):
+        try:
+            if file.stem != keep and file.stat().st_mtime < oldest:
+                file.unlink()
+        except OSError:
+            pass
+
+
+def note_seen(tool):
+    try:
+        with locked(SEEN):
+            try:
+                seen = json.loads(SEEN.read_text())
+            except (OSError, ValueError):
+                seen = {}
+            seen[tool] = datetime.now().isoformat(timespec="seconds")
+            save_json(SEEN, seen)
+    except (OSError, TypeError):
+        pass
+
+
+def has_hooks(path):
+    """Events in a hook file that run TurnKeeper."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return [event for event, groups in (data.get("hooks") or {}).items()
+            if any(mark in str(groups) for mark in OURS)]
+
+
+def doctor():
+    """A readable check of what is installed and whether each agent has run the hook."""
+    home = Path.home()
+    try:
+        seen = json.loads(SEEN.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    lines = ["# TurnKeeper: setup check", "",
+             f"- OK: Python {sys.version.split()[0]} at `{sys.executable}`"]
+
+    def add(ok, text):
+        lines.append(f"- {'OK' if ok else 'CHECK'}: {text}")
+
+    add(SETTINGS.get("enabled", True) is not False, "TurnKeeper is turned on in Settings.")
+    script = home / ".turnkeeper" / "turn_limit.py"
+    add(script.exists() and script.read_bytes() == Path(__file__).read_bytes(),
+        f"Hook script `{script}` is installed and up to date. If not, run **Install Hooks**.")
+
+    agents = (("claude", "Claude Code", home / ".claude", home / ".claude" / "settings.json"),
+              ("codex", "Codex", codex_home(), codex_home() / "hooks.json"),
+              ("copilot", "GitHub Copilot", home / ".copilot", home / ".copilot" / "hooks" / "turnkeeper.json"))
+    for key, name, folder, file in agents:
+        lines += ["", f"## {name}", ""]
+        if not folder.is_dir():
+            lines.append("- Not found on this computer.")
+            continue
+        try:
+            events = has_hooks(file)
+        except (OSError, ValueError, AttributeError, TypeError):
+            events = []
+        add(bool(events), f"Hooks in `{file}`: {', '.join(events) or 'none. Run **Install Hooks**'}.")
+        if key == "claude" and file.exists():
+            try:
+                if json.loads(file.read_text()).get("disableAllHooks"):
+                    add(False, "`disableAllHooks` is on in your Claude settings, so no hook runs.")
+            except (OSError, ValueError, AttributeError):
+                add(False, f"`{file}` could not be read.")
+        hint = " In Codex, run `/hooks` and trust them." if key == "codex" else ""
+        add(key in seen, f"Last hook run: {seen[key].replace('T', ' ')}." if key in seen
+            else f"The hook has not run yet. Send a prompt in a new chat, then check again.{hint}")
+    return "\n".join(lines)
+
+
 def load_handoff(root, sid):
     """Give a new chat the last summary written in this project, once, if it is under a day old."""
     folder = root / ".handoffs"
@@ -845,6 +1055,7 @@ def load_handoff(root, sid):
     if loaded.exists() and loaded.read_text() == mark:
         return
     loaded.write_text(mark)
+    came_from(sid, newest.stem.removeprefix("summary-"))
     text = redact(newest.read_text(errors="replace"))[:8000]
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext":
           "TurnKeeper: summary of the previous chat in this project. It is background only; "
@@ -1153,6 +1364,11 @@ def main():
     if "--statusline" in sys.argv:
         status_line()
         return 0
+    if "--doctor" in sys.argv:
+        print(doctor())
+        return 0
+    if "--handoff" in sys.argv:
+        return ask_for_handoff(re.sub(r"[^A-Za-z0-9_-]", "", sys.argv[-1]))
     if "--usage" in sys.argv:
         show_usage()
         return 0
@@ -1163,16 +1379,17 @@ def main():
         print(json.dumps(recommend()))
         return 0
     data = json.load(sys.stdin)
-    if SETTINGS.get("enabled", True) is False:
-        return 0
     event = data.get("hook_event_name", "")
     # Copilot also reads .claude/settings.json. Its payload has a timestamp,
     # so skip the Claude copy there to avoid counting every turn twice.
     if "--claude" in sys.argv and "timestamp" in data:
         return 0
+    tool = "claude" if "--claude" in sys.argv else "codex" if "--codex" in sys.argv else "copilot"
+    note_seen(tool)
+    if SETTINGS.get("enabled", True) is False:
+        return 0
 
     sid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("session_id", ""))) or "unknown"
-    tool = "claude" if "--claude" in sys.argv else "codex" if "--codex" in sys.argv else "copilot"
     project = os.environ.get("CLAUDE_PROJECT_DIR") if tool == "claude" else None
     cwd = project or data.get("cwd") or os.getcwd()
     if event == "PreToolUse":
@@ -1184,6 +1401,7 @@ def main():
         if tool != "copilot":  # only Copilot's tool calls are denied over the limit
             return 0
     root = Path(git(cwd, "rev-parse", "--show-toplevel") or cwd)
+    use_project_limits(root)
     if event == "SessionStart":
         if AUTO_HANDOFF and data.get("source") in ("startup", "clear"):
             load_handoff(root, sid)
@@ -1203,22 +1421,10 @@ def main():
         if event == "Stop":
             print("{}")
         return 0
-    folder = root / ".handoffs"
-    folder.mkdir(exist_ok=True)
-    (folder / ".gitignore").write_text("*\n")  # prompts stay out of git
-
-    state_file = folder / f"{sid}.json"
+    folder = root / ".handoffs"  # made only when there is a handoff to write
     doc = folder / f"handoff-{sid}.md"
     summary = folder / f"summary-{sid}.md"
-    try:
-        state = json.loads(state_file.read_text())
-    except (OSError, ValueError):
-        state = {}
-    for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
-                       ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
-                       ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", ""),
-                       ("contextWarned", False), ("compactWarned", False), ("coldSeen", 0), ("compacted", -1), ("alerts", {})):
-        state.setdefault(key, empty)
+    state = fill_state(read_state(sid, folder))
     if not SAVE_PROMPTS:
         state.update(prompts=[], words=[], last_reply="")
 
@@ -1234,15 +1440,23 @@ def main():
             pass
     share, spent = budget_used(state)
     # After /compact the recorded context size is out of date until the next reply.
+    reset = False
     if event == "PreCompact":
         state["compacted"] = state["detail"].get("lastReply", 0)
+        if COMPACT_RESET and state["turns"]:
+            reset = True
+            state.update(turns=0, asked=False)
     fresh_size = state["detail"].get("lastReply", 0) != state["compacted"]
     context = state["detail"].get("context", 0) if fresh_size else 0
 
-    code, out, extra = 0, {}, {}
+    code, out, extra = 0, {}, {"blocked": None} if reset else {}
     if event == "UserPromptSubmit":
         prompt = str(data.get("prompt", ""))
-        if not prompt.startswith(MARK):
+        earlier = re.search(r"handoff file at \"[^\"]*handoff-([A-Za-z0-9_-]+)\.md", prompt)
+        if earlier and earlier.group(1) != sid:
+            state["from"] = earlier.group(1)
+        # /compact has to get through a full chat for the reset to happen.
+        if not prompt.startswith(MARK) and not (COMPACT_RESET and prompt.startswith("/compact")):
             clean = " ".join(redact(prompt).split())[:300]
             turns_over = 0 < LIMIT <= state["turns"]
             mark = hashed([prompt.strip().lower()])[0]
@@ -1288,8 +1502,9 @@ def main():
                         state["contextWarned"] = False
                     elif not state["contextWarned"]:
                         state["contextWarned"] = True
+                        extra["heavy"] = datetime.now().isoformat()
                         messages.append(f"Context is {short(context)} tokens and is re-sent every "
-                                        "turn. Run /compact or start a new chat.")
+                                        "turn. Run /compact, or TurnKeeper: Hand Off Now and start a new chat.")
                     messages.append(compact_warning(state, tool, context))
                     if share >= .8:
                         messages.append(f"Budget: {spent}.")
@@ -1323,14 +1538,25 @@ def main():
                       "Then tell the user to start a new session soon.")
             out = {"decision": "block", "reason": reason}
 
+    needed = (doc.exists() or summary.exists() or share >= .8 or event == "PreCompact"
+              or extra.get("blocked") or extra.get("heavy")
+              or any(0 < n <= state["turns"] for n in (WARN, LIMIT)))
+    if needed:
+        handoff_folder(root)
     if summary.exists():  # the agent wrote it, so it may quote a secret
         text = summary.read_text(errors="replace")
         if redact(text) != text:
             summary.write_text(redact(text))
-    save_json(state_file, state)
-    write_handoff(root, doc, summary, state, sid)
+    save_state(sid, state)
+    if needed:
+        (folder / f"{sid}.json").unlink(missing_ok=True)  # moved to ~/.turnkeeper/state
+        write_handoff(root, doc, summary, state, sid)
+    if event == "UserPromptSubmit" and state["turns"] == 1:
+        remove_old_handoffs(folder, sid)
     if state["turns"] or extra:
         try:
+            if state["from"]:
+                extra["from"] = state["from"]
             record(sid, root, tool, state, doc, **extra)
         except OSError as exc:
             print(f"TurnKeeper could not save chat totals: {exc}", file=sys.stderr)

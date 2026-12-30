@@ -1,5 +1,5 @@
 // The dashboard page. HTML, CSS and SVG with no scripts, built from the local files.
-// Its only links open Settings.
+// Its only links open Settings and continue a past chat.
 const path = require('path');
 const { coach } = require('./coach');
 const { charts, escape, change } = require('./charts');
@@ -60,13 +60,22 @@ function contextMeter(chat, limits) {
     + `${bar(context, mark, state)}</div>`;
 }
 
+// A project's own limits replace the usual ones, closest folder first.
+function limitsFor(chat, limits) {
+  const project = String((chat && chat.project) || '');
+  const [, own] = Object.entries(limits.projectLimits || {})
+    .filter(([key]) => project === key || project.startsWith(key + path.sep))
+    .sort((a, b) => b[0].length - a[0].length)[0] || [];
+  return { ...limits, ...own };
+}
+
 // The latest chat: what is left, and what to do about it.
 function hero(chat, limits, now) {
   if (!chat) {
     return '<section class="card hero"><h2>No chats yet</h2>'
       + '<div class="muted">Send a prompt in a Claude Code, Codex or Copilot chat and it will show up here.</div></section>';
   }
-  const limit = limits.limit;
+  const { limit } = limitsFor(chat, limits);
   const used = Number(chat.turns) || 0;
   const [state, word] = level(used, limit, Boolean(chat.blocked));
   const left = Math.max(0, limit - used);
@@ -155,6 +164,29 @@ function contextParts(chats) {
     + '</section>';
 }
 
+// What starting fresh and compacting kept from being read again. Claude Code only.
+function savings(chats) {
+  const compacted = chats.reduce((a, chat) => a + (Number(chat.detail && chat.detail.compactSaved) || 0), 0);
+  const fresh = sum(chats, 'freshSaved');
+  if (!(compacted > 0 || fresh > 0)) return '';
+  return `<div class="stats">${stat('Saved by new chats', money(fresh), 'From a handoff, not the old chat')}`
+    + `${stat('Saved by compacting', money(compacted), 'Smaller context on later replies')}</div>`
+    + '<div class="muted note">Rough estimate at list prices: history that was not read again. '
+    + 'It leaves out the cost of writing summaries. Claude Code only.</div>';
+}
+
+// Past chats that can be picked up again.
+function handoffs(chats, now) {
+  const rows = chats.filter((chat) => chat.id && chat.handoff && !chat.gone && !chat.imported).slice(0, 10)
+    .map((chat) => `<tr><td><b>${escape(folder(chat.project))}</b></td><td>${escape(when(chat.updated, now))}</td>`
+      + `<td>${escape(TOOLS[chat.tool] || chat.tool || '')}</td><td>${plural(Number(chat.turns) || 0, 'turn')}</td>`
+      + `<td><a href="command:turnkeeper.continueFrom?${encodeURIComponent(JSON.stringify([chat.id])).replace(/'/g, '%27')}">`
+      + 'Continue from this one</a></td></tr>').join('');
+  return rows ? '<section class="card list"><div class="head"><h3>Handoffs</h3>'
+    + '<span class="muted">opens a new chat, you press send</span></div>'
+    + `<div class="scroll"><table>${rows}</table></div></section>` : '';
+}
+
 // The newest tool calls first, as the hooks logged them.
 function toolCalls(calls, now) {
   const rows = calls.slice(-100).reverse().map((call) => `<tr><td>${escape(when(call.time, now))}`
@@ -185,7 +217,7 @@ function planLimits(plan, now, agent = 'Claude') {
 }
 
 function render(usage, sessions, limits, now = new Date(), plan = {}, calls = [], codexPlan = {}) {
-  const chats = Object.values(sessions)
+  const chats = Object.entries(sessions).map(([id, chat]) => ({ id, ...chat }))
     .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   // Live counts plus turns imported from older chats.
   const days = { ...usage.days };
@@ -211,10 +243,11 @@ function render(usage, sessions, limits, now = new Date(), plan = {}, calls = []
 
   const table = chats.slice(0, 10).map((chat) => {
     const used = Number(chat.turns) || 0;
-    const [state, word] = level(used, limits.limit, Boolean(chat.blocked));
+    const { limit } = limitsFor(chat, limits);
+    const [state, word] = level(used, limit, Boolean(chat.blocked));
     return `<tr><td><b>${escape(folder(chat.project))}</b><div class="muted">${escape(when(chat.updated, now))}</div></td>`
       + `<td>${escape(TOOLS[chat.tool] || chat.tool || '')}</td>`
-      + `<td class="turns"><span>${used}</span>${bar(used, limits.limit, state)}</td>`
+      + `<td class="turns"><span>${used}</span>${bar(used, limit, state)}</td>`
       + `<td class="num">${escape(chat.tokens ? short(chat.tokens) : '—')}</td>`
       + `<td class="num">${chat.tokens ? money(chat.cost, chat.costPartial) : '—'}</td>`
       + `<td><span class="badge ${state}">${state === 'off' ? 'Open' : word}</span></td></tr>`;
@@ -334,7 +367,9 @@ ${drawn.daily}
 ${drawn.context}
 ${contextParts(chats)}
 ${drawn.habits}
+${savings(chats)}
 <h4>History</h4>
+${handoffs(chats, now)}
 <section class="card list"><div class="head"><h3>Recent chats</h3>
 <span class="muted">${plural(chats.length, 'chat')} recorded · ${blocked} blocked · ${plural(allTurns, 'turn')} in total</span></div>
 <div class="scroll"><table>
@@ -355,6 +390,9 @@ ${rule('Monthly budget', limits.monthlyBudget, `$${limits.monthlyBudget}`, 'Warn
 ${rule('Trim long output', limits.trimOutput, `${short(limits.trimOutput)} characters`, 'Shortens Bash output. Claude Code only.')}
 ${rule('Load last handoff', limits.autoHandoff ? 1 : 0, 'On', 'A new chat starts with the last summary. Claude Code and Codex.')}
 ${rule('Guide compaction', limits.compactGuide ? 1 : 0, 'On', 'Asks /compact to keep goals and decisions. Claude Code only.')}
+${rule('Keep handoffs', limits.handoffDays, `${limits.handoffDays} days`, 'Older ones are deleted.')}
+${rule('Reset on compact', limits.compactReset ? 1 : 0, 'On', 'Compacting restarts the turn count. Claude Code and Codex.')}
+${rule('Project limits', Object.keys(limits.projectLimits || {}).length, `${Object.keys(limits.projectLimits || {}).length} set`, 'Replace these in the folders you chose.')}
 ${rule('Daily warning', limits.dailyWarn, `${limits.dailyWarn} turns`, 'Warns only.')}
 ${rule('Total warning', limits.totalWarn, `${limits.totalWarn} turns`, 'Warns only.')}
 </div></section>
@@ -362,4 +400,4 @@ ${rule('Total warning', limits.totalWarn, `${limits.totalWarn} turns`, 'Warns on
 </html>`;
 }
 
-module.exports = { render };
+module.exports = { render, limitsFor };
