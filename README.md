@@ -1,19 +1,32 @@
 # TurnKeeper
 
-Turn limits, usage warnings and session handoff files for Claude Code and GitHub Copilot in VS Code.
-An independent project, not affiliated with Anthropic, GitHub or Microsoft.
+Turn limits, usage warnings and session handoff files for Claude Code, Codex and GitHub Copilot in VS Code.
+An independent project, not affiliated with Anthropic, OpenAI, GitHub or Microsoft.
 
 ## Features
 - Warns at a set turn in a chat and has the agent write a handoff summary.
-- Limits turns per chat. Claude Code blocks the prompt; Copilot may only deny tool calls.
+- Limits turns per chat. Claude Code and Codex block the prompt; Copilot may only deny tool calls.
 - Warns on daily and all-time turn counts. Turns are not tokens or cost.
 - Dashboard (the **Dashboard** button in the status bar, or **TurnKeeper: Dashboard**): the limits that are set, totals, turns per day and recent chats, read from your own machine.
-- Coaching (on the dashboard): where tokens went, such as long history, cache rebuilds or repeated prompts, and what to do about it. Token findings are Claude Code only.
+- Coaching (on the dashboard): where tokens went, such as long history, cache rebuilds or repeated prompts, and what to do about it.
 - Dashboard graphs: 13-week activity, cost and tokens per day, cost by token type and model, context
-  per reply, most used tools and this week against last week. Token and cost graphs are Claude Code only.
+  per reply, most used tools and this week against last week. The token type and tool charts are Claude Code only.
 - On startup, imports Claude Code and VS Code Copilot chats from the last 90 days that are still on your computer, so the
   graphs include past use. Only numbers, model, tool and folder names are kept. Imported turns do not
-  trigger warnings. Imported Copilot chats have turn counts only.
+  trigger warnings. Copilot tokens and credits are read
+  from the same chat files and refreshed every minute.
+- Copilot cost is its recorded credits at $0.01 each. Tokens count each request's last prompt and reply,
+  so a request that used several tools may have used more. Check your GitHub billing page for the bill.
+- Lists tool calls on the dashboard as they happen: time, tool, what it worked on, project and agent.
+  The last few hundred are kept in `~/.turnkeeper/calls.jsonl`, with common secrets hidden.
+- Shows what filled the latest Copilot request's context (instructions, tools, messages).
+- A new Claude Code chat starts with the last handoff summary of that project, if under a day old.
+- Asks Claude Code's `/compact` to keep the goal, decisions, changed files and next steps.
+- Can shorten long Bash output before Claude reads it (**Trim Output**, off by default). A copy with
+  secrets hidden is kept in `.handoffs/output` for 7 days.
+- Warns at 80% and 100% of a **Monthly Budget** covering both tools (off by default).
+- Shows Claude plan limits. Claude Code reports them only through its status line, so TurnKeeper adds one
+  if you have none (not on Windows). Claude Pro, Max and similar plans only.
 - Warns once when a chat's context reaches 150,000 tokens (Claude Code only).
 - After a long break, stops a prompt once if the cache has expired and the context is large
   (Claude Code only). Send it again to go ahead.
@@ -26,8 +39,19 @@ An independent project, not affiliated with Anthropic, GitHub or Microsoft.
 - **Suggest a Turn Limit** from your own history (needs 5 chats).
 - Hides common passwords and keys in handoff files. You can turn prompt saving off.
 
+## Codex
+Codex runs a new hook only after you trust it: run `/hooks` in Codex (or Settings > Hooks in the Codex app)
+once, and again whenever the hook command changes.
+
+- Works: turn counts and limits, handoff files and loading the last one, tool call list, tokens, context
+  size and warning, token limit, plan limits, and import of past chats.
+- Not available: cost estimates (no Codex prices are built in, so it shows a dash), the cost limit, output
+  trimming, the cold cache check, compaction guidance and the status line.
+- Continue in New Chat opens a new Codex chat and puts the handoff prompt on your clipboard.
+- Older chats are compressed by Codex. Reading them needs Python 3.14 or the `zstd` command.
+
 ## Requirements
-macOS or Linux with `python3` (Windows with `python` on the PATH is new and not yet tried on a real machine), and the Claude Code and/or GitHub Copilot extension. Pop-ups are macOS only.
+macOS or Linux with `python3` (Windows with `python` on the PATH is new and not yet tried on a real machine), and Claude Code, Codex and/or GitHub Copilot. Pop-ups are macOS only.
 
 ## Getting started
 1. Install the extension. It adds its hooks automatically and tells you.
@@ -47,8 +71,12 @@ total warning 500. `0` turns a check off.
 - **Topic Nudge** and **Prompt Coach** are simple word checks, so they can be wrong.
 
 ## What it changes on your computer
-- Adds hooks to `~/.claude/settings.json` (a backup is made first) and `~/.copilot/hooks/turnkeeper.json`.
-- Stores its script, settings, turn counts and per-chat totals (numbers, model and tool names, no prompt text) in `~/.turnkeeper/`.
+- Adds hooks to `~/.claude/settings.json` (a backup is made first) `~/.copilot/hooks/turnkeeper.json`
+  and, if you have Codex, `~/.codex/hooks.json`.
+- Adds a status line to Claude Code if you have none, to read your plan limits.
+- Reads VS Code's chat files for Copilot's turns, tokens and credits, and Codex's for its turns, tokens and plan limits.
+- Stores its script, settings, turn counts and per-chat totals (numbers, model and tool names, no prompt text) in `~/.turnkeeper/`. The tool call
+  list there also holds file paths and commands; turn off **Tool Log** or **Save Prompts** to stop that.
 - Saves the start of each prompt, and Claude's last reply, in a `.handoffs/` folder in your project.
   The folder ignores itself in git. Common password and key formats are hidden, but not every secret
   will be caught. Delete the folder if your prompts contain anything sensitive.

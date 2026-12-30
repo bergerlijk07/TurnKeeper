@@ -11,13 +11,14 @@
   ],
   "keywords": [
     "claude",
+    "codex",
     "copilot",
     "hooks",
     "usage",
     "handoff"
   ],
-  "version": "1.1.0",
-  "description": "Turn limits, usage warnings and handoff files for Claude Code and Copilot",
+  "version": "1.2.0",
+  "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
   "engines": {
     "vscode": "^1.80.0"
   },
@@ -93,7 +94,7 @@
             "type": "boolean",
             "default": true,
             "scope": "application",
-            "markdownDescription": "Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code and Copilot hook settings.",
+            "markdownDescription": "Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code, Codex and Copilot hook settings.",
             "order": 1
           }
         }
@@ -107,7 +108,7 @@
             "minimum": 0,
             "default": 25,
             "scope": "application",
-            "markdownDescription": "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude and Copilot publish no per-chat turn limit, so this is your own choice.",
+            "markdownDescription": "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude, Codex and Copilot publish no per-chat turn limit, so this is your own choice.",
             "order": 0
           },
           "turnkeeper.warnAt": {
@@ -121,7 +122,7 @@
         }
       },
       {
-        "title": "2. Context and cache (Claude Code only)",
+        "title": "2. Context and cache",
         "order": 2,
         "properties": {
           "turnkeeper.contextWarn": {
@@ -129,28 +130,56 @@
             "minimum": 0,
             "default": 150000,
             "scope": "application",
-            "markdownDescription": "Suggest `/compact` or a new chat once a chat's context reaches this many tokens. Default `150000`; `0` is off.",
+            "markdownDescription": "Suggest `/compact` or a new chat once a Claude Code or Codex chat's context reaches this many tokens. Default `150000`; `0` is off.",
             "order": 0
           },
           "turnkeeper.cacheWarn": {
             "type": "boolean",
             "default": true,
             "scope": "application",
-            "markdownDescription": "After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead.",
+            "markdownDescription": "After a long break, stop a prompt once if the cache has expired and the context is large. Send it again to go ahead. Claude Code only.",
             "order": 1
           }
         }
       },
       {
-        "title": "3. Chat budget (Claude Code only)",
+        "title": "3. Handoff and output",
         "order": 3,
+        "properties": {
+          "turnkeeper.autoHandoff": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Start a new chat with the last handoff summary of this project, if it is under a day old. Claude Code and Codex.",
+            "order": 0
+          },
+          "turnkeeper.compactGuide": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "Ask `/compact` to keep the goal, decisions, changed files and next steps. Claude Code only.",
+            "order": 1
+          },
+          "turnkeeper.trimOutput": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "scope": "application",
+            "markdownDescription": "Shorten Bash output longer than this many characters before Claude reads it. A copy is saved in `.handoffs/output`. `12000` is a sensible value; `0` (default) is off. Claude Code only.",
+            "order": 2
+          }
+        }
+      },
+      {
+        "title": "4. Chat budget",
+        "order": 4,
         "properties": {
           "turnkeeper.tokenLimit": {
             "type": "integer",
             "minimum": 0,
             "default": 0,
             "scope": "application",
-            "markdownDescription": "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off.",
+            "markdownDescription": "Stop a chat once it has used this many tokens, counting cached input, so long chats reach millions. `0` (default) is off. Claude Code and Codex.",
             "order": 0
           },
           "turnkeeper.costLimit": {
@@ -158,22 +187,30 @@
             "minimum": 0,
             "default": 0,
             "scope": "application",
-            "markdownDescription": "Stop a chat once its estimated cost reaches this many US dollars. `0` (default) is off.",
+            "markdownDescription": "Stop a chat once its estimated cost reaches this many US dollars. `0` (default) is off. Claude Code only.",
             "order": 1
           }
         }
       },
       {
-        "title": "4. Usage warnings (these never block)",
-        "order": 4,
+        "title": "5. Usage warnings (these never block)",
+        "order": 5,
         "properties": {
+          "turnkeeper.monthlyBudget": {
+            "type": "number",
+            "minimum": 0,
+            "default": 0,
+            "scope": "application",
+            "markdownDescription": "Warn at 80% and 100% of this many US dollars in a calendar month, Claude Code and Copilot together; Codex cost is not estimated. `0` (default) is off.",
+            "order": 0
+          },
           "turnkeeper.dailyWarn": {
             "type": "integer",
             "minimum": 0,
             "default": 50,
             "scope": "application",
             "markdownDescription": "Warn at this many turns in one day, across all chats. Default `50`; `0` is off.",
-            "order": 0
+            "order": 1
           },
           "turnkeeper.totalWarn": {
             "type": "integer",
@@ -181,20 +218,20 @@
             "default": 500,
             "scope": "application",
             "markdownDescription": "Warn at this many turns in total. Default `500`; `0` is off.",
-            "order": 1
+            "order": 2
           },
           "turnkeeper.notifications": {
             "type": "boolean",
             "default": true,
             "scope": "application",
             "markdownDescription": "Show macOS pop-ups for these warnings.",
-            "order": 2
+            "order": 3
           }
         }
       },
       {
-        "title": "5. Tips and privacy",
-        "order": 5,
+        "title": "6. Tips and privacy",
+        "order": 6,
         "properties": {
           "turnkeeper.topicNudge": {
             "type": "boolean",
@@ -210,12 +247,19 @@
             "markdownDescription": "Stop a vague prompt such as 'do the above' once, without counting it.",
             "order": 1
           },
+          "turnkeeper.toolLog": {
+            "type": "boolean",
+            "default": true,
+            "scope": "application",
+            "markdownDescription": "List each tool call on the dashboard. What a call worked on, such as a file or command, is kept only while **Save Prompts** is on.",
+            "order": 2
+          },
           "turnkeeper.savePrompts": {
             "type": "boolean",
             "default": true,
             "scope": "application",
             "markdownDescription": "Keep prompts and replies in handoff files. Off also turns off the new-topic and going-in-circles checks.",
-            "order": 2
+            "order": 3
           }
         }
       }

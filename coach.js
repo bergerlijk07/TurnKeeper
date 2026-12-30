@@ -6,7 +6,8 @@ const LONG = 150000; // tokens of context in one request
 // Findings, largest cost first. `cost` is what went on that habit, not all of it avoidable.
 function coach(chats) {
   const measured = chats.filter((chat) => chat.detail && chat.detail.peak);
-  const total = sum(measured.map((chat) => chat.cost));
+  // Only Claude Code splits cost by kind, so shares are of its cost alone.
+  const total = sum(measured.filter((chat) => chat.detail.read !== undefined).map((chat) => chat.cost));
   const part = (key) => sum(measured.map((chat) => chat.detail[key]));
   const share = (value) => (total > 0 ? value / total : 0);
   const found = [];
