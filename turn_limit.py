@@ -414,17 +414,68 @@ STUCK = re.compile(r"still (not|does|is|broken|failing|wrong)|same (error|proble
                    r"(not|n't) work(ing|ed)?\b|try (that |it )?again", re.I)
 
 
+# Words that turn up in requests on any subject, so they say nothing about the topic.
+GENERIC = set("""add added build change check code create does done error explain file files find fix
+give going good help issue know line list look made more next new problem question read remove
+result run same see set show some still tell test thing think time try update way well work write
+which who whose been being did doing had isn don doesn didn best better between about after before
+again another other each every much many most few also only very too okay yes thanks thank next
+first last right sure let's i'm can't""".split())
+# Signs that a prompt carries on from what came before, whatever words it uses.
+FOLLOW_UP = re.compile(
+    r"^\W*(and|also|now|then|but|so|ok|okay|instead|what about|how about)\b"
+    r"|\b(add|change|fix|make|move|remove|rename|run|test|update|use) (it|this|that|them|these|those)\b"
+    r"|\b(the above|that (change|one|fix)|you (said|wrote|made|added|suggested|mentioned)|"
+    r"as before|earlier|previous)\b", re.I)
+# Claude Code and Codex pass this to the agent, which can tell a new subject from new words.
+TOPIC_CHECK = ("[TurnKeeper] Topic check: if this message is clearly unrelated to what this chat has "
+               "been about, answer it, then add one line suggesting a new chat for it, which costs "
+               "less. Follow-ups, related tasks and other work on the same project are not unrelated. "
+               "In that case, do not mention this check.")
+
+
+def stem(word):
+    for end in ("ing", "ed", "es", "s"):
+        if word.endswith(end) and len(word) - len(end) >= 3:
+            word = word[:-len(end)]
+            break
+    return word[:-1] if len(word) > 3 and word.endswith("e") else word
+
+
+def topic_words(text):
+    """Hashed words that say what a prompt or reply is about. Splits file and code names."""
+    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text).lower()
+    skip = {stem(w) for w in STOPWORDS | GENERIC}
+    return set(hashed({stem(w) for w in re.findall(r"[a-z][a-z0-9]{2,}", text)} - skip))
+
+
+def new_topic(state, prompt):
+    """Compare a prompt's words with the chat's, and remember them. Returns (worth asking the
+    agent about, unrelated enough to say so without the agent)."""
+    if not SAVE_PROMPTS or prompt.startswith("/"):
+        return False, False
+    new, known = topic_words(prompt), set(state["vocab"])
+    # Needs two earlier prompts to compare with.
+    judge = state["vocabPrompts"] >= 2 and len(new) >= 2  # "yes, go ahead" has one
+    ask = judge and len(new & known) <= len(new) // 4
+    # Words alone are weak evidence, so this needs more of them and fewer shared.
+    alone = (judge and len(new) >= 4 and len(new & known) <= len(new) // 8
+             and not FOLLOW_UP.search(prompt))
+    if new:
+        state["vocab"] = sorted(known | new)
+        state["vocabPrompts"] += 1
+    return ask, alone
+
+
 def compare(state, prompt):
-    """Return (went in circles, looks like a new topic) and remember this prompt's words."""
+    """Return whether the chat is going in circles and remember this prompt's words."""
     new = set(hashed(words(prompt)))
     seen = [set(item) for item in state["words"]]
     repeat = bool(STUCK.search(prompt)) or any(
         len(new) >= 4 and len(new & old) / len(new | old) >= .6 for old in seen)
-    everything = set().union(*seen) if seen else set()
-    topic = len(seen) >= 3 and len(new) >= 8 and not new & everything
     if SAVE_PROMPTS:
         state["words"].append(sorted(new))
-    return repeat, topic
+    return repeat
 
 
 def record(sid, root, tool, state, doc, **extra):
@@ -918,7 +969,7 @@ def save_state(sid, state):
 
 def fill_state(state):
     for key, empty in (("turns", 0), ("prompts", []), ("asked", False), ("last_reply", ""),
-                       ("words", []), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
+                       ("words", []), ("vocab", []), ("vocabPrompts", 0), ("repeats", 0), ("tokens", 0), ("cost", 0.0),
                        ("unpriced", False), ("detail", {}), ("nudged", False), ("coached", ""),
                        ("contextWarned", False), ("compactWarned", False), ("coldSeen", 0),
                        ("compacted", -1), ("alerts", {}), ("from", "")):
@@ -1426,7 +1477,7 @@ def main():
     summary = folder / f"summary-{sid}.md"
     state = fill_state(read_state(sid, folder))
     if not SAVE_PROMPTS:
-        state.update(prompts=[], words=[], last_reply="")
+        state.update(prompts=[], words=[], vocab=[], vocabPrompts=0, last_reply="")
 
     if codex:
         save_codex_limits(codex["limits"])
@@ -1491,8 +1542,8 @@ def main():
                     code = 2
                 else:
                     extra = {"blocked": None}
-                    repeat, topic = compare(state, redact(prompt))
-                    state["repeats"] += repeat
+                    state["repeats"] += compare(state, redact(prompt))
+                    ask, unrelated = new_topic(state, redact(prompt))
                     messages = []
                     if state["turns"] == LIMIT:
                         messages.append(f"Last turn: the next prompt will be blocked. Handoff file: {doc}")
@@ -1508,7 +1559,7 @@ def main():
                     messages.append(compact_warning(state, tool, context))
                     if share >= .8:
                         messages.append(f"Budget: {spent}.")
-                    if topic and TOPIC_NUDGE and not state["nudged"]:
+                    if unrelated and tool == "copilot" and TOPIC_NUDGE and not state["nudged"]:
                         state["nudged"] = True
                         extra["nudge"] = datetime.now().isoformat()
                         messages.append("This looks like a new topic. A fresh chat would cost less.")
@@ -1517,6 +1568,9 @@ def main():
                     text = " ".join(m for m in messages if m)
                     if text:
                         out = {"systemMessage": text}
+                    if ask and tool != "copilot" and TOPIC_NUDGE:
+                        out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit",
+                                                     "additionalContext": TOPIC_CHECK}
     elif event == "PreToolUse":
         if 0 < LIMIT < state["turns"]:
             reason = f"Turn limit of {LIMIT} reached. Tell the user to start a new session."
@@ -1526,7 +1580,10 @@ def main():
                                           "permissionDecisionReason": reason}}
     elif event == "Stop":
         if SAVE_PROMPTS:
-            state["last_reply"] = redact(str(data.get("last_assistant_message") or ""))[:3000]
+            reply = redact(str(data.get("last_assistant_message") or ""))
+            state["last_reply"] = reply[:3000]
+            # A follow-up often uses the reply's words rather than the earlier prompts'.
+            state["vocab"] = sorted(set(state["vocab"]) | topic_words(reply))
         ask_at = min((n for n in (WARN, LIMIT) if n > 0), default=0)
         due = 0 < ask_at <= state["turns"] or share >= .8
         if due and not state["asked"] and not data.get("stop_hook_active"):

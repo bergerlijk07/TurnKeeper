@@ -48,11 +48,47 @@ An independent project, not affiliated with Anthropic, OpenAI, GitHub or Microso
 - Status bar meter: this chat's turn out of the limit (or just the limit before a chat starts), and today's total. Hover to see the limits that are set; click it to open the dashboard. Warns on the last turn.
 - **Continue in New Chat** opens a fresh chat with the handoff prompt filled in. You press send. The blocked message has a link that does the same, if your chat shows it as clickable.
 - Token and cost budget per chat (Claude Code only, off by default).
-- Suggests a fresh chat when the topic changes.
+- Suggests a fresh chat when the topic changes. Nothing is blocked ([how, and its limits](#new-topic-suggestion)).
 - Stops a vague prompt such as "do the above" once, without counting it. Send it again to use it.
 - **Weekly Report** of projects and chats that used the most, or seemed to go in circles.
 - **Suggest a Turn Limit** from your own history (needs 5 chats).
 - Hides common passwords and keys in handoff files. You can turn prompt saving off.
+
+## New-topic suggestion
+The hook compares the words in your prompt with those in earlier prompts and replies, on your computer and
+stored as hashes. It starts after 2 earlier prompts.
+
+- **Claude Code and Codex:** when a prompt shares few of those words (a quarter or less), the hook adds a short
+  note asking the agent to judge. The agent has the whole chat, so it decides whether the prompt is really
+  unrelated, and if so ends its reply by suggesting a new chat. No extra request is made.
+- **Copilot:** only the words are compared, and a pop-up is shown, at most once per chat.
+
+Limits:
+- The agent can judge wrongly, or leave the suggestion out.
+- The note adds about 80 input tokens to each prompt it is added to, and stays in the chat's context.
+- The agent is not asked if the prompt shares many words with the chat, so a change of subject that reuses
+  them is missed. This gets more likely as a chat grows.
+- Only English-style words (a to z) are read.
+- In Copilot the word check is often wrong: new wording for the same project can set it off, and short
+  changes of subject are missed.
+- **Topic Nudge** turns it off. So does turning **Save Prompts** off.
+
+## Organization usage (Claude Enterprise admins)
+The dashboard's **Organization** tab shows the last 30 days across all users: seats and active users, cost by
+day, product and model, and each user's messages, Claude Code sessions, commits, pull requests, tokens and cost.
+
+1. The primary owner turns on the Analytics API in claude.ai (**Organization settings** > **API**) and creates a
+   key with the `read:analytics` scope.
+2. Run **TurnKeeper: Connect Organization** and paste the key.
+
+- The key is kept in VS Code's secret storage and sent only to `api.anthropic.com`. Do not share it, and do not
+  use a Compliance Access Key: this tab does not need access to anyone's chats.
+- Usage is held in memory, and written to disk only when you choose **Export CSV**. The export holds personal
+  data, so check your company's privacy rules.
+- It is not live: activity is about a day behind, and cost a few hours. On seat-based plans, cost and tokens cover
+  usage credits only. Cost and token reports are not available to HIPAA-ready organizations.
+- It only reports. It cannot set limits for other people. Claude Console (API) and Team organizations, Copilot
+  and Codex are not covered.
 
 ## Codex
 Codex runs a new hook only after you trust it: run `/hooks` in Codex (or Settings > Hooks in the Codex app)
@@ -83,7 +119,7 @@ total warning 500. `0` turns a check off.
   A turn already running is not cut off; the next prompt is blocked.
 - **Save Prompts** off keeps prompts and replies out of `.handoffs/`, and turns off the new-topic and
   going-in-circles checks.
-- **Topic Nudge** and **Prompt Coach** are simple word checks, so they can be wrong.
+- **Prompt Coach** is a simple word check, so it can be wrong. So is **Topic Nudge** in Copilot.
 
 ## What it changes on your computer
 - Adds hooks to `~/.claude/settings.json` (a backup is made first) `~/.copilot/hooks/turnkeeper.json`
@@ -98,14 +134,14 @@ total warning 500. `0` turns a check off.
 - Deletes chat notes and the handoff files it wrote after 90 days (**Handoff Days**; `0` keeps them).
   Files you put in `.handoffs/` yourself are left alone.
 
-The extension itself sends nothing over the network.
+The extension sends nothing over the network, unless you connect an organization (below).
 
 ## Development
 Needs Python 3 and Node 22. No npm packages.
 
 ```bash
 python3 -m unittest discover -s tests   # hook tests
-node --test tests/test_dashboard.js     # dashboard tests
+node --test tests/test_dashboard.js tests/test_org.js   # dashboard and organization tests
 python3 build.py                        # builds the .vsix
 ```
 

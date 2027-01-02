@@ -72,13 +72,14 @@ commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage"
             "dashboard": "Dashboard",
             "openHandoff": "Open Latest Handoff", "continueChat": "Continue in New Chat",
             "weeklyReport": "Weekly Report", "recommendLimit": "Suggest a Turn Limit",
-            "openSettings": "Open Settings", "handoffNow": "Hand Off Now",
+            "openSettings": "Open Settings", "organization": "Organization Usage",
+            "connectOrg": "Connect Organization", "disconnectOrg": "Disconnect Organization", "handoffNow": "Hand Off Now",
             "continueFrom": "Continue from a Past Handoff", "checkSetup": "Check Setup",
             "projectLimits": "Set Limits for This Project"}
 package = {
     "name": "turnkeeper", "displayName": "TurnKeeper", "publisher": publisher,
     "repository": {"type": "git", "url": "https://github.com/bergerlijk07/TurnKeeper.git"},
-    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.3.0",
+    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.4.0",
     "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
     "activationEvents": ["onStartupFinished", "onUri"], "extensionKind": ["workspace"],
@@ -132,7 +133,7 @@ out = here / f"{package['name']}-{package['version']}.vsix"
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     z.writestr("[Content_Types].xml", types)
-    for name in ["package.json", "extension.js", "dashboard.js", "charts.js", "coach.js", "turn_limit.py",
+    for name in ["package.json", "extension.js", "dashboard.js", "charts.js", "coach.js", "org.js", "orgview.js", "turn_limit.py",
                  "README.md", "CHANGELOG.md", "LICENSE", "icon.png"]:
         if (here / name).exists():
             z.write(here / name, f"extension/{name}")

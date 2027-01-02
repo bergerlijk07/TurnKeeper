@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+- **Organization** tab for Claude Enterprise admins: usage across all users for the last 30 days, with CSV export.
+- The new-topic suggestion now lets the Claude Code or Codex agent judge whether a prompt is unrelated, so it
+  catches short changes of subject. Copilot keeps the word check, which now counts the words in replies.
+
 ## 1.3.0
 - **Hand Off Now**, a handoff history on the dashboard and **Check Setup**.
 - Limits for particular projects, and an option to restart the turn count after compaction.

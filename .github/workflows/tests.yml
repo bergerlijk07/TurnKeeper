@@ -22,5 +22,5 @@ jobs:
         with:
           node-version: 22
       - run: python -m unittest discover -s tests
-      - run: node --test tests/test_dashboard.js
+      - run: node --test tests/test_dashboard.js tests/test_org.js
       - run: python build.py

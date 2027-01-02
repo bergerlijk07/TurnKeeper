@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { render, limitsFor } = require('./dashboard');
+const { fetchOrg, checkKey, csv } = require('./org');
 
 const HOME_DIR = path.join(os.homedir(), '.turnkeeper');
 const SCRIPT = path.join(HOME_DIR, 'turn_limit.py');
@@ -13,6 +14,8 @@ const SESSIONS = path.join(HOME_DIR, 'sessions.json');
 const LIMITS = path.join(HOME_DIR, 'limits.json');
 const CALLS = path.join(HOME_DIR, 'calls.jsonl');
 const CODEX_LIMITS = path.join(HOME_DIR, 'limits-codex.json');
+const ORG_KEY = 'turnkeeper.analyticsKey'; // its name in VS Code's secret storage
+const STALE = 15 * 60 * 1000;
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
 const KEYS = ['enabled', 'warnAt', 'limit', 'dailyWarn', 'totalWarn', 'notifications',
   'tokenLimit', 'costLimit', 'savePrompts', 'topicNudge', 'promptCoach', 'contextWarn', 'autoCompact', 'cacheWarn',
@@ -132,6 +135,10 @@ function activate(context) {
 
   let panel;
   let drawn; // the page without the script, whose nonce changes every time
+  let tab = 'mine';
+  // Held in memory only: other people's usage is never written to disk unless you export it.
+  const org = { connected: false, loading: false, error: '', data: null };
+  let generation = 0; // drops an answer that arrives after disconnecting or reconnecting
   const drawDashboard = () => {
     if (!panel) return;
     const limits = Object.fromEntries(KEYS.map((key) => [key, settings().get(key)]));
@@ -139,10 +146,91 @@ function activate(context) {
     const sessions = readJson(SESSIONS, {});
     for (const chat of Object.values(sessions)) chat.gone = !chat.handoff || !fs.existsSync(chat.project);
     const html = render(readJson(USAGE, { total: 0, days: {} }), sessions, limits,
-      new Date(), readJson(LIMITS, {}), readCalls(), readJson(CODEX_LIMITS, {}));
+      new Date(), readJson(LIMITS, {}), readCalls(), readJson(CODEX_LIMITS, {}), { tab, org });
     if (html === drawn) return;
     drawn = html;
     panel.webview.html = keepScroll(html);
+  };
+
+  const loadOrg = async (force) => {
+    const key = await context.secrets.get(ORG_KEY);
+    org.connected = Boolean(key);
+    const fresh = org.data && Date.now() - new Date(org.data.fetched) < STALE;
+    if (!key || org.loading || (fresh && !force)) return drawDashboard();
+    const mine = ++generation;
+    org.loading = true;
+    org.error = '';
+    drawDashboard();
+    try {
+      const data = await fetchOrg(key);
+      if (mine === generation) org.data = data;
+    } catch (error) {
+      if (mine === generation) {
+        org.error = error.status === 401 || error.status === 403
+          ? `The key was not accepted: ${error.message}. Disconnect and connect with an Analytics API key.` : error.message;
+      }
+    }
+    if (mine === generation) org.loading = false;
+    return drawDashboard();
+  };
+
+  const forgetOrg = () => {
+    generation += 1;
+    Object.assign(org, { connected: false, loading: false, error: '', data: null });
+  };
+
+  const connectOrg = async () => {
+    const key = ((await vscode.window.showInputBox({
+      title: 'Connect organization',
+      prompt: 'Paste a Claude Enterprise Analytics API key (read:analytics). It is kept in VS Code\'s secret storage.',
+      password: true,
+      ignoreFocusOut: true,
+    })) || '').trim();
+    if (!key) return undefined;
+    try {
+      await checkKey(key);
+    } catch (error) {
+      return vscode.window.showErrorMessage(`TurnKeeper: the key was not saved. ${error.message}`);
+    }
+    await context.secrets.store(ORG_KEY, key);
+    forgetOrg();
+    await showTab('org');
+    return undefined;
+  };
+
+  const disconnectOrg = async () => {
+    await context.secrets.delete(ORG_KEY);
+    forgetOrg();
+    drawDashboard();
+    return vscode.window.showInformationMessage('TurnKeeper removed the key from this computer. To revoke it, delete it in claude.ai.');
+  };
+
+  const exportOrg = async () => {
+    if (!org.data) return vscode.window.showInformationMessage('Nothing to export yet. Open the Organization tab first.');
+    const file = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.file(path.join(os.homedir(), `claude-usage-${org.data.from}-to-${org.data.to}.csv`)),
+      filters: { CSV: ['csv'] },
+    });
+    if (!file) return undefined;
+    fs.writeFileSync(file.fsPath, csv(org.data), { mode: 0o600 });
+    return vscode.window.showInformationMessage(`TurnKeeper: saved ${file.fsPath}. It holds personal data, so share it with care.`);
+  };
+
+  const openDashboard = () => {
+    if (panel) return panel.reveal();
+    panel = vscode.window.createWebviewPanel('turnkeeper.dashboard', 'TurnKeeper Dashboard',
+      vscode.ViewColumn.Active, { enableScripts: true, enableCommandUris: ['openSettings', 'continueFrom', 'showTab',
+        'connectOrg', 'refreshOrg', 'exportOrg', 'disconnectOrg'].map((name) => `turnkeeper.${name}`) });
+    panel.onDidDispose(() => { panel = undefined; drawn = undefined; });
+    sync();
+    return drawDashboard();
+  };
+
+  const showTab = async (name) => {
+    tab = name === 'org' ? 'org' : 'mine';
+    openDashboard();
+    if (tab === 'org') return loadOrg();
+    return drawDashboard();
   };
 
   const refresh = () => {
@@ -343,13 +431,15 @@ function activate(context) {
       await vscode.window.showTextDocument(doc);
     },
     dashboard: () => {
-      if (panel) return panel.reveal();
-      panel = vscode.window.createWebviewPanel('turnkeeper.dashboard', 'TurnKeeper Dashboard',
-        vscode.ViewColumn.Active, { enableScripts: true, enableCommandUris: ['turnkeeper.openSettings', 'turnkeeper.continueFrom'] });
-      panel.onDidDispose(() => { panel = undefined; drawn = undefined; });
-      sync();
-      return drawDashboard();
+      openDashboard();
+      if (tab === 'org') loadOrg();
     },
+    showTab,
+    connectOrg,
+    disconnectOrg,
+    exportOrg,
+    refreshOrg: () => loadOrg(true),
+    organization: () => showTab('org'),
     weeklyReport: async () => {
       const text = await run('--report');
       if (text === undefined) return;
