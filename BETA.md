@@ -9,7 +9,7 @@ and writes a handoff summary so you can continue in a fresh chat.
 - `python3` (check with `python3 --version`; on Windows, `python`)
 
 ## Before you install
-- TurnKeeper adds hooks to your Claude Code, Codex and Copilot user settings as soon as it starts.
+- TurnKeeper asks to add hooks to your Claude Code, Codex and Copilot user settings. Choose **Install Hooks**.
   They also apply outside VS Code. In Codex, run `/hooks` once to trust them.
 - It saves the start of each prompt on your computer, and writes handoff files to a `.handoffs/`
   folder inside your project when a chat needs one.
@@ -18,7 +18,7 @@ and writes a handoff summary so you can continue in a fresh chat.
 1. Download the `.vsix` file from the [newest release](https://github.com/bergerlijk07/TurnKeeper/releases) (under **Assets**).
 2. In VS Code open **Extensions**, click **...**, choose **Install from VSIX...** and pick the file.
 3. Run **Developer: Reload Window** from the Command Palette (Cmd+Shift+P or Ctrl+Shift+P).
-4. Start a new chat.
+4. Choose **Install Hooks** in the pop-up, then start a new chat.
 5. Send one prompt, then run **TurnKeeper: Check Setup** to see that the hook ran.
 
 ## Try it (5 minutes)
@@ -30,8 +30,10 @@ and writes a handoff summary so you can continue in a fresh chat.
 6. Set the values back to 15 and 25.
 
 ## Remove
-1. Run **TurnKeeper: Remove Hooks** (do this first).
-2. Uninstall the extension.
+Uninstall the extension and restart VS Code. That removes the hooks.
+
+## Upgrading from 1.4.0 or earlier
+Uninstall the old TurnKeeper first, or both copies will run.
 
 ## Send feedback
 [Open an issue](https://github.com/bergerlijk07/TurnKeeper/issues/new?template=feedback.md) (needs a GitHub account).

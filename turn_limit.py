@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -169,6 +170,22 @@ def save_json(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2))
     tmp.replace(path)
+
+
+def replace_file(path, text):
+    """Swap in the whole new file, so an interrupted write cannot leave half a settings file."""
+    target = Path(os.path.realpath(path))  # a linked dotfile stays a link
+    handle, tmp = tempfile.mkstemp(dir=target.parent, prefix=".turnkeeper-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if target.exists():
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 # Secrets. Best effort: unusual formats can still get through.
@@ -1282,7 +1299,7 @@ def codex_compact(record, size):
     updated = text[:line.start()] + new + text[line.end():] if line else new + text
     if path.exists():  # copy2 keeps the file private; it may hold keys
         shutil.copy2(path, path.with_name(f"config.backup-{datetime.now():%Y%m%d-%H%M%S}.toml"))
-    path.write_text(updated, encoding="utf-8")
+    replace_file(path, updated)
 
 
 def compact_warning(state, tool, context):
@@ -1374,7 +1391,7 @@ def setup(install):
         entry = {"type": "command", "command": command, **({"windows": command} if windows else {})}
         entries = {e: [entry]
                    for e in ["UserPromptSubmit", "PreToolUse", "Stop", "PreCompact"]}
-        copilot.write_text(json.dumps({"version": 1, "hooks": entries}, indent=2) + "\n")
+        replace_file(copilot, json.dumps({"version": 1, "hooks": entries}, indent=2) + "\n")
     else:
         copilot.unlink(missing_ok=True)
 
@@ -1384,12 +1401,12 @@ def setup(install):
             backup = claude.with_name(f"settings.backup-{datetime.now():%Y%m%d-%H%M%S}.json")
             backup.write_text(claude.read_text())
             print("Backed up Claude settings to", backup)
-        claude.write_text(json.dumps(settings, indent=2) + "\n")
+        replace_file(claude, json.dumps(settings, indent=2) + "\n")
     if json.dumps(codex_settings, sort_keys=True) != codex_before:
         if codex.exists():
             codex.with_name(f"hooks.backup-{datetime.now():%Y%m%d-%H%M%S}.json").write_text(codex.read_text())
         if codex_settings:
-            codex.write_text(json.dumps(codex_settings, indent=2) + "\n")
+            replace_file(codex, json.dumps(codex_settings, indent=2) + "\n")
         else:
             codex.unlink(missing_ok=True)
     if codex_home().is_dir():

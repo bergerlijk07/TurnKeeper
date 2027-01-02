@@ -77,7 +77,9 @@ Limits:
   changes of subject are missed.
 - **Topic Nudge** turns it off. So does turning **Save Prompts** off.
 
-## Organization usage (Claude Enterprise admins)
+## Organization usage (experimental, Claude Enterprise admins)
+This tab has not yet been tried against the real API, so expect problems, and please report them.
+
 The dashboard's **Organization** tab shows the last 30 days across all users: seats and active users, cost by
 day, product and model, and each user's messages, Claude Code sessions, commits, pull requests, tokens and cost.
 
@@ -109,10 +111,11 @@ once, and again whenever the hook command changes.
 macOS or Linux with `python3` (Windows with `python` on the PATH is new and not yet tried on a real machine), and Claude Code, Codex and/or GitHub Copilot. Pop-ups are macOS only.
 
 ## Getting started
-1. Install the extension. It adds its hooks automatically and tells you.
-2. Start a new chat.
+1. Install the extension.
+2. Choose **Install Hooks** when it asks, or run **TurnKeeper: Install Hooks** later.
+3. Start a new chat.
 
-To stop this, run **TurnKeeper: Remove Hooks**, which also turns off **Auto Install Hooks**.
+To remove them, run **TurnKeeper: Remove Hooks**, which also turns off **Auto Install Hooks**.
 
 ## Settings
 Search "TurnKeeper" in Settings. Defaults: warn at turn 15, limit 25, daily warning 50,
@@ -141,7 +144,7 @@ total warning 500. `0` turns a check off.
 The extension sends nothing over the network, unless you connect an organization (below).
 
 ## Development
-Needs Python 3 and Node 22. No npm packages.
+Needs Python 3 and Node 22. The extension has no npm dependencies; building the `.vsix` fetches `vsce` with `npx`.
 
 ```bash
 python3 -m unittest discover -s tests   # hook tests
@@ -154,7 +157,7 @@ GitHub Actions runs these on Ubuntu, macOS and Windows for each pull request.
 
 ## Releasing
 1. In `build.py`, raise `version`, then run `python3 build.py`.
-2. In `CHANGELOG.md`, rename `Unreleased` to the new version, for example `## 1.2.0`.
+2. In `CHANGELOG.md`, give the new version its own heading, for example `## 1.5.0`.
 3. Merge to `main`, then tag it and push the tag:
 
 ```bash
@@ -166,4 +169,5 @@ CHANGELOG section as the notes. Check the draft under **Releases** and click **P
 Nothing is public until you do. It does not publish to the VS Code Marketplace.
 
 ## Uninstall
-Run **TurnKeeper: Remove Hooks** first, then uninstall the extension. Otherwise the hooks stay active.
+Uninstall the extension and restart VS Code: that removes the hooks. Disabling the extension does not, so run
+**TurnKeeper: Remove Hooks** for that. Usage counts stay in `~/.turnkeeper/`.

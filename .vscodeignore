@@ -1,7 +1,16 @@
-build.py
-tests/**
-*.vsix
-PLAN.md
-.github/**
-BETA.md
-docs/**
+# Only what is listed here is packaged, so notes and chat handoffs can never be published.
+**
+!package.json
+!extension.js
+!python.js
+!uninstall.js
+!dashboard.js
+!charts.js
+!coach.js
+!org.js
+!orgview.js
+!turn_limit.py
+!README.md
+!CHANGELOG.md
+!LICENSE
+!icon.png

@@ -1,7 +1,7 @@
 {
   "name": "turnkeeper",
   "displayName": "TurnKeeper",
-  "publisher": "local",
+  "publisher": "bergerlijk07",
   "repository": {
     "type": "git",
     "url": "https://github.com/bergerlijk07/TurnKeeper.git"
@@ -17,7 +17,7 @@
     "usage",
     "handoff"
   ],
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
   "engines": {
     "vscode": "^1.80.0"
@@ -30,6 +30,11 @@
   "extensionKind": [
     "workspace"
   ],
+  "license": "MIT",
+  "icon": "icon.png",
+  "scripts": {
+    "vscode:uninstall": "node ./uninstall.js"
+  },
   "contributes": {
     "commands": [
       {
@@ -127,9 +132,9 @@
           },
           "turnkeeper.autoInstallHooks": {
             "type": "boolean",
-            "default": true,
+            "default": false,
             "scope": "application",
-            "markdownDescription": "Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code, Codex and Copilot hook settings.",
+            "markdownDescription": "Put the hooks back when VS Code starts, if missing. Turned on when you agree to install them. This edits your user-level Claude Code, Codex and Copilot hook settings.",
             "order": 1
           }
         }
@@ -350,6 +355,5 @@
         }
       }
     ]
-  },
-  "icon": "icon.png"
+  }
 }
