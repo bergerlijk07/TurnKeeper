@@ -3,6 +3,10 @@
 Turn limits, usage warnings and session handoff files for Claude Code, Codex and GitHub Copilot in VS Code.
 An independent project, not affiliated with Anthropic, OpenAI, GitHub or Microsoft.
 
+![TurnKeeper dashboard graphs, shown with made-up demo data](docs/dashboard.gif)
+
+*Dashboard graphs, shown with made-up demo data.*
+
 ## Features
 - Warns at a set turn in a chat and has the agent write a handoff summary.
 - **Hand Off Now** puts a summary request on your clipboard at any point: paste it into the chat and send.
