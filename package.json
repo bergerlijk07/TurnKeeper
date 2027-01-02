@@ -1,6 +1,6 @@
 {
-  "name": "turnkeeper",
-  "displayName": "TurnKeeper",
+  "name": "turnkeeper-ai",
+  "displayName": "TurnKeeper AI",
   "publisher": "bergerlijk07",
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     "usage",
     "handoff"
   ],
-  "version": "1.5.0",
+  "version": "1.1.0",
   "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
   "engines": {
     "vscode": "^1.80.0"

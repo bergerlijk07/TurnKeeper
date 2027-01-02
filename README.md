@@ -166,7 +166,8 @@ git switch main && git pull && git tag v1.2.0 && git push origin v1.2.0
 
 GitHub Actions runs the tests, builds the `.vsix` and saves a **draft** GitHub release, using that
 CHANGELOG section as the notes. Check the draft under **Releases** and click **Publish release**.
-Nothing is public until you do. It does not publish to the VS Code Marketplace.
+Nothing is public until you do. Publishing the release also uploads the `.vsix` to the VS Code Marketplace,
+unless it is marked as a pre-release.
 
 ## Uninstall
 Uninstall the extension and restart VS Code: that removes the hooks. Disabling the extension does not, so run
