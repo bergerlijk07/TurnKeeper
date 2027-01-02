@@ -549,6 +549,33 @@ class Hook(unittest.TestCase):
         payload = {"hook_event_name": event, "session_id": sid, "cwd": str(self.project), **extra}
         return self.run_script("--codex", payload=payload)
 
+    @unittest.skipIf(os.name == "nt", "links and file modes are POSIX here")
+    def test_settings_are_replaced_keeping_links_and_mode(self):
+        real = self.home / "dotfiles" / "claude.json"
+        real.parent.mkdir()
+        real.write_text('{"model": "x"}')
+        real.chmod(0o640)
+        link = self.home / ".claude" / "settings.json"
+        link.parent.mkdir()
+        link.symlink_to(real)
+        self.assertEqual(self.run_script("--install").returncode, 0)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.stat().st_mode & 0o777, 0o640)
+        saved = json.loads(real.read_text())
+        self.assertEqual(saved["model"], "x")
+        self.assertIn("hooks", saved)
+        self.assertEqual(list(real.parent.glob(".turnkeeper-*")), [])
+
+    def test_uninstall_script_removes_the_hooks(self):
+        self.run_script("--install")
+        copilot = self.home / ".copilot" / "hooks" / "turnkeeper.json"
+        self.assertTrue(copilot.exists())
+        script = SCRIPT.parent / "uninstall.js"
+        done = subprocess.run(["node", str(script)], env=self.env, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(copilot.exists())
+        self.assertNotIn("turn_limit", (self.home / ".claude" / "settings.json").read_text())
+
     def test_codex_install_keeps_other_hooks(self):
         hooks = self.home / ".codex" / "hooks.json"
         self.run_script("--install")

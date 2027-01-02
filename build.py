@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Package the extension as a .vsix without npm or vsce."""
+"""Write package.json, then package the extension with vsce (needs Node 22)."""
 import json
+import shutil
+import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 here = Path(__file__).parent
-publisher = sys.argv[1] if len(sys.argv) > 1 else "local"  # your Marketplace publisher ID
+publisher = "bergerlijk07"  # the Marketplace publisher ID
+VSCE = "@vscode/vsce@4.1.1"
 def number(default, text):
     return {"type": "integer", "minimum": 0, "default": default, "scope": "application",
             "markdownDescription": text}
@@ -23,7 +25,7 @@ amount = {"type": "number", "minimum": 0, "default": 0, "scope": "application",
 groups = {
     "General": {
         "enabled": boolean("Turn all TurnKeeper checks on or off."),
-        "autoInstallHooks": boolean("Install the hooks when VS Code starts, if missing. This edits your user-level Claude Code, Codex and Copilot hook settings."),
+        "autoInstallHooks": boolean("Put the hooks back when VS Code starts, if missing. Turned on when you agree to install them. This edits your user-level Claude Code, Codex and Copilot hook settings.", False),
     },
     "1. Chat length": {
         "limit": number(25, "**Most turns in one chat.** The next prompt is blocked. Default `25`; `0` is no limit. Claude, Codex and Copilot publish no per-chat turn limit, so this is your own choice."),
@@ -79,10 +81,13 @@ commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage"
 package = {
     "name": "turnkeeper", "displayName": "TurnKeeper", "publisher": publisher,
     "repository": {"type": "git", "url": "https://github.com/bergerlijk07/TurnKeeper.git"},
-    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.4.0",
+    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.5.0",
     "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
     "activationEvents": ["onStartupFinished", "onUri"], "extensionKind": ["workspace"],
+    "license": "MIT", "icon": "icon.png",
+    # Runs under plain Node once the extension is uninstalled and VS Code is restarted.
+    "scripts": {"vscode:uninstall": "node ./uninstall.js"},
     "contributes": {
         "commands": [{"command": f"turnkeeper.{k}", "title": v, "category": "TurnKeeper"}
                      for k, v in commands.items()],
@@ -90,51 +95,10 @@ package = {
     },
 }
 
-# The extension page shows these. LICENSE and icon.png are included once they exist.
-assets = [("Microsoft.VisualStudio.Code.Manifest", "package.json"),
-          ("Microsoft.VisualStudio.Services.Content.Details", "README.md"),
-          ("Microsoft.VisualStudio.Services.Content.Changelog", "CHANGELOG.md")]
-extras = ""
-if (here / "LICENSE").exists():
-    package["license"] = "SEE LICENSE IN LICENSE"
-    assets.append(("Microsoft.VisualStudio.Services.Content.License", "LICENSE"))
-    extras += "\n    <License>extension/LICENSE</License>"
-if (here / "icon.png").exists():
-    package["icon"] = "icon.png"
-    assets.append(("Microsoft.VisualStudio.Services.Icons.Default", "icon.png"))
-    extras += "\n    <Icon>extension/icon.png</Icon>"
 (here / "package.json").write_text(json.dumps(package, indent=2) + "\n")
-asset_lines = "".join(
-    f'<Asset Type="{kind}" Path="extension/{name}" Addressable="true"/>' for kind, name in assets)
 
-manifest = f"""<?xml version="1.0" encoding="utf-8"?>
-<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
-  <Metadata>
-    <Identity Language="en-US" Id="{package['name']}" Version="{package['version']}" Publisher="{package['publisher']}"/>
-    <DisplayName>{package['displayName']}</DisplayName>
-    <Description xml:space="preserve">{package['description']}</Description>{extras}
-    <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{package['engines']['vscode']}"/>
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace"/>
-    </Properties>
-  </Metadata>
-  <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
-  <Dependencies/>
-  <Assets>{asset_lines}</Assets>
-</PackageManifest>
-"""
-types = """<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-""" + "".join(f'<Default Extension="{e}" ContentType="{t}"/>' for e, t in [
-    (".json", "application/json"), (".js", "application/javascript"), (".py", "text/plain"),
-    (".md", "text/markdown"), (".png", "image/png"), (".vsixmanifest", "text/xml")]) + '<Override PartName="/extension/LICENSE" ContentType="text/plain"/>\n</Types>\n'
-
-out = here / f"{package['name']}-{package['version']}.vsix"
-with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    z.writestr("extension.vsixmanifest", manifest)
-    z.writestr("[Content_Types].xml", types)
-    for name in ["package.json", "extension.js", "dashboard.js", "charts.js", "coach.js", "org.js", "orgview.js", "turn_limit.py",
-                 "README.md", "CHANGELOG.md", "LICENSE", "icon.png"]:
-        if (here / name).exists():
-            z.write(here / name, f"extension/{name}")
-print("Built", out)
+npx = shutil.which("npx")  # npx.cmd on Windows
+if not npx:
+    sys.exit("npx was not found. Install Node 22 to build the package.")
+# .vscodeignore lists the only files that go in.
+sys.exit(subprocess.run([npx, "--yes", VSCE, "package", "--no-dependencies"], cwd=here).returncode)

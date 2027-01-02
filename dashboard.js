@@ -218,7 +218,7 @@ function planLimits(plan, now, agent = 'Claude') {
 }
 
 // Two tabs. There are no scripts, so choosing one runs a command that redraws the page.
-const tabs = (current) => `<nav class="tabs">${[['mine', 'My usage'], ['org', 'Organization']].map(([key, name]) =>
+const tabs = (current) => `<nav class="tabs">${[['mine', 'My usage'], ['org', 'Organization (experimental)']].map(([key, name]) =>
   `<a class="${key === current ? 'on' : ''}" href="command:turnkeeper.showTab?${encodeURIComponent(JSON.stringify([key]))}">${name}</a>`).join('')}</nav>`;
 
 function render(usage, sessions, limits, now = new Date(), plan = {}, calls = [], codexPlan = {}, view = {}) {

@@ -1,7 +1,14 @@
 # Changelog
 
+## 1.5.0
+- TurnKeeper now asks before it adds its hooks, instead of adding them on startup.
+- Uninstalling the extension removes the hooks, after VS Code restarts.
+- Agent settings files are replaced in one step, so an interrupted write cannot leave them half written.
+- The Organization tab is marked experimental: it has not been tried against the real API.
+- MIT license. The publisher is now `bergerlijk07`: if you installed an earlier `.vsix`, uninstall it first.
+
 ## 1.4.0
-![TurnKeeper dashboard graphs, shown with made-up demo data](https://raw.githubusercontent.com/bergerlijk07/TurnKeeper/v1.4.0/docs/dashboard.gif)
+![TurnKeeper dashboard graphs, shown with made-up demo data](https://raw.githubusercontent.com/bergerlijk07/TurnKeeper/main/docs/dashboard.gif)
 
 - **Organization** tab for Claude Enterprise admins: usage across all users for the last 30 days, with CSV export.
 - The new-topic suggestion now lets the Claude Code or Codex agent judge whether a prompt is unrelated, so it

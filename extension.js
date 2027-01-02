@@ -5,6 +5,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { render, limitsFor } = require('./dashboard');
 const { fetchOrg, checkKey, csv } = require('./org');
+const python = require('./python');
 
 const HOME_DIR = path.join(os.homedir(), '.turnkeeper');
 const SCRIPT = path.join(HOME_DIR, 'turn_limit.py');
@@ -14,6 +15,7 @@ const SESSIONS = path.join(HOME_DIR, 'sessions.json');
 const LIMITS = path.join(HOME_DIR, 'limits.json');
 const CALLS = path.join(HOME_DIR, 'calls.jsonl');
 const CODEX_LIMITS = path.join(HOME_DIR, 'limits-codex.json');
+const DECLINED = 'turnkeeper.hooksDeclined'; // remembers "Don't Ask Again" and Remove Hooks
 const ORG_KEY = 'turnkeeper.analyticsKey'; // its name in VS Code's secret storage
 const STALE = 15 * 60 * 1000;
 const COPILOT = path.join(os.homedir(), '.copilot', 'hooks', 'turnkeeper.json');
@@ -112,7 +114,6 @@ const projectLimits = () => Object.fromEntries(Object.entries(settings().get('pr
 function runScript(context, ...args) {
   const script = path.join(context.extensionPath, 'turn_limit.py');
   return new Promise((resolve, reject) => {
-    const python = process.platform === 'win32' ? 'python' : 'python3';
     execFile(python, ['-X', 'utf8', script, ...args], (error, stdout, stderr) => {
       if (!error) return resolve(stdout.trim());
       return reject(new Error(error.code === 'ENOENT'
@@ -294,10 +295,11 @@ function activate(context) {
 
   const install = async () => {
     await setAuto(true);
+    await context.globalState.update(DECLINED, false);
     saveConfig(context.extension.id);
-    if (await run('--install') !== undefined) {
-      vscode.window.showInformationMessage('TurnKeeper hooks installed. Start a new chat to use them.');
-    }
+    if (await run('--install') === undefined) return false;
+    vscode.window.showInformationMessage('TurnKeeper hooks installed. Start a new chat to use them. In Codex, run /hooks once to trust them.');
+    return true;
   };
 
   // Writes the chat's handoff file, which short chats do not have yet.
@@ -461,6 +463,7 @@ function activate(context) {
     },
     uninstall: async () => {
       await setAuto(false); // otherwise the next start would put them back
+      await context.globalState.update(DECLINED, true);
       if (await run('--uninstall') !== undefined) {
         vscode.window.showInformationMessage('TurnKeeper hooks removed.');
       }
@@ -523,14 +526,24 @@ function activate(context) {
     }
     else importHistory();
   } else if (settings().get('autoInstallHooks')) {
-    run('--install').then(async (result) => {
-      if (result === undefined) return;
-      await importHistory();
-      const choice = await vscode.window.showInformationMessage(
-        'TurnKeeper added its hooks to your Claude Code, Codex and Copilot user settings. Start a new chat to use them. In Codex, run /hooks once to trust them.',
-        'Remove Hooks');
-      if (choice === 'Remove Hooks') vscode.commands.executeCommand('turnkeeper.uninstall');
-    });
+    run('--install').then((result) => (result === undefined ? undefined : importHistory()));
+  } else if (settings().inspect('autoInstallHooks').globalValue === undefined && !context.globalState.get(DECLINED)) {
+    offerHooks();
+  }
+
+  // Nothing outside TurnKeeper's own folder is edited until you agree.
+  async function offerHooks() {
+    // The hooks are Python, so do not offer what cannot run.
+    const found = await new Promise((resolve) => execFile(python, ['--version'], (error) => resolve(!error)));
+    if (!found) {
+      return vscode.window.showWarningMessage(`TurnKeeper needs Python 3, and ${python} did not run. Install it, then restart VS Code.`);
+    }
+    const choice = await vscode.window.showInformationMessage(
+      'TurnKeeper works through hooks in your Claude Code, Codex and Copilot user settings. They also run outside VS Code. Add them now?',
+      'Install Hooks', "Don't Ask Again");
+    if (choice === "Don't Ask Again") return context.globalState.update(DECLINED, true);
+    if (choice === 'Install Hooks' && await install()) await importHistory();
+    return undefined;
   }
 }
 
