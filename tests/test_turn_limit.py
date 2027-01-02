@@ -464,12 +464,58 @@ class Hook(unittest.TestCase):
         self.hook("PreToolUse", tool_name="Read")
         self.assertEqual(len(calls()), 2)
 
-    def test_new_topic_nudge(self):
-        for text in ("build the login form", "validate the login form", "test the login form"):
-            self.prompt(text)
-        result = self.prompt("plan our summer holiday itinerary across Portugal including "
-                             "trains, hostels, beaches, museums, restaurants")
+    HOLIDAY = "which Portugal beaches and hostels suit a summer holiday"
+
+    def login_chat(self, sid="s1"):
+        for text in ("build the login form", "validate the password field"):
+            self.assertNotIn("Topic check", self.prompt(text, sid).stdout)
+
+    def copilot(self, text, sid="s1"):
+        return self.run_script(payload={"hook_event_name": "UserPromptSubmit", "session_id": sid,
+                                        "cwd": str(self.project), "prompt": text, "timestamp": "now"})
+
+    def test_new_topic_asks_the_agent_to_judge(self):
+        for number, text in enumerate((self.HOLIDAY, "what is the capital of Mongolia",
+                                       "now plan a weekend trip to Jaipur")):
+            self.login_chat(f"n{number}")
+            output = json.loads(self.prompt(text, f"n{number}").stdout)
+            self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+            self.assertIn("unrelated", output["hookSpecificOutput"]["additionalContext"])
+            self.assertNotIn("systemMessage", output)  # the agent decides whether to say anything
+
+    def test_follow_ups_are_not_checked(self):
+        for number, text in enumerate((
+                "show a message when the passwords do not match",  # shares words, plural
+                "yes, go ahead",  # nothing to judge
+                "/compact keep the database migration notes please")):
+            self.login_chat(f"f{number}")
+            self.assertEqual(self.prompt(text, f"f{number}").stdout, "", text)
+
+    def test_reply_words_count_as_the_topic(self):
+        self.login_chat()
+        self.hook("Stop", last_assistant_message="Sessions expire through a Redis cookie with CSRF tokens.")
+        self.assertEqual(self.prompt("why Redis cookies rather than signed CSRF tokens").stdout, "")
+
+    def test_new_topic_needs_history(self):
+        self.prompt("build the login form")
+        self.assertEqual(self.prompt(self.HOLIDAY).stdout, "")
+
+    def test_new_topic_in_copilot(self):
+        for text in ("build the login form", "validate the password field"):
+            self.copilot(text)
+        # Copilot has only the word check, so it stays quiet about follow-ups and short prompts.
+        for text in ("make it responsive on smaller phones and tablets", "what is the capital of Mongolia"):
+            self.assertNotIn("new topic", self.copilot(text).stdout)
+        result = self.copilot("which AWS regions are closest to India for hosting")
         self.assertIn("new topic", result.stdout)
+        self.assertNotIn("Topic check", result.stdout)
+        self.assertIn("nudge", self.chat())
+
+    def test_new_topic_check_can_be_off(self):
+        for sid, setting in (("off", {"topicNudge": False}), ("unsaved", {"savePrompts": False})):
+            self.config(**setting)
+            self.login_chat(sid)
+            self.assertEqual(self.prompt(self.HOLIDAY, sid).stdout, "")
 
     def test_report_and_recommendation(self):
         self.assertIsNone(json.loads(self.run_script("--recommend").stdout)["limit"])

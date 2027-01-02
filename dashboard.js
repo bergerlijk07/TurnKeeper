@@ -1,8 +1,9 @@
 // The dashboard page. HTML, CSS and SVG with no scripts, built from the local files.
-// Its only links open Settings and continue a past chat.
+// Its links run TurnKeeper commands: settings, past chats and the Organization tab.
 const path = require('path');
 const { coach } = require('./coach');
 const { charts, escape, change } = require('./charts');
+const { orgPage } = require('./orgview');
 
 const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`);
 const sum = (rows, key) => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
@@ -216,7 +217,12 @@ function planLimits(plan, now, agent = 'Claude') {
     + `<span class="muted">as last reported</span></div>${rows}</section>` : '';
 }
 
-function render(usage, sessions, limits, now = new Date(), plan = {}, calls = [], codexPlan = {}) {
+// Two tabs. There are no scripts, so choosing one runs a command that redraws the page.
+const tabs = (current) => `<nav class="tabs">${[['mine', 'My usage'], ['org', 'Organization']].map(([key, name]) =>
+  `<a class="${key === current ? 'on' : ''}" href="command:turnkeeper.showTab?${encodeURIComponent(JSON.stringify([key]))}">${name}</a>`).join('')}</nav>`;
+
+function render(usage, sessions, limits, now = new Date(), plan = {}, calls = [], codexPlan = {}, view = {}) {
+  const tab = view.tab === 'org' ? 'org' : 'mine';
   const chats = Object.entries(sessions).map(([id, chat]) => ({ id, ...chat }))
     .sort((a, b) => String(b.updated).localeCompare(String(a.updated)));
   // Live counts plus turns imported from older chats.
@@ -336,13 +342,19 @@ summary{cursor:pointer}
 .trend polyline{fill:none;stroke:var(--c1);stroke-width:2;vector-effect:non-scaling-stroke}
 .trend line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
 .trend .warnline{stroke:var(--warn);stroke-dasharray:4 4}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.tabs a{text-decoration:none;color:var(--vscode-descriptionForeground,#666);padding:6px 14px;border-bottom:2px solid transparent}
+.tabs a.on{color:inherit;font-weight:600;border-bottom-color:var(--c1)}
+.actionsbar{display:flex;gap:8px;justify-content:flex-end;margin-bottom:8px}
+.people{max-height:520px;overflow:auto}
 .rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px 24px;margin-top:12px}
 </style>
 </head>
 <body>
-<header class="head"><div><h1>TurnKeeper</h1><div class="muted">Your usage on this computer</div></div>
+<header class="head"><div><h1>TurnKeeper</h1><div class="muted">${tab === 'org' ? 'Claude Enterprise usage, from Anthropic' : 'Your usage on this computer'}</div></div>
 <a class="button" href="command:turnkeeper.openSettings">Change limits</a></header>
-${hero(chats[0], limits, now)}
+${tabs(tab)}
+${tab === 'org' ? orgPage(view.org) : `${hero(chats[0], limits, now)}
 ${actions(chats)}
 <h4>How much</h4>
 <div class="stats">
@@ -395,7 +407,7 @@ ${rule('Reset on compact', limits.compactReset ? 1 : 0, 'On', 'Compacting restar
 ${rule('Project limits', Object.keys(limits.projectLimits || {}).length, `${Object.keys(limits.projectLimits || {}).length} set`, 'Replace these in the folders you chose.')}
 ${rule('Daily warning', limits.dailyWarn, `${limits.dailyWarn} turns`, 'Warns only.')}
 ${rule('Total warning', limits.totalWarn, `${limits.totalWarn} turns`, 'Warns only.')}
-</div></section>
+</div></section>`}
 </body>
 </html>`;
 }
