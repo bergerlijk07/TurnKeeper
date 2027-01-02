@@ -24,3 +24,35 @@ jobs:
       - run: python -m unittest discover -s tests
       - run: node --test tests/test_dashboard.js tests/test_org.js
       - run: python build.py
+  criteria:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: JavaScript parses
+        run: for file in *.js; do node --check "$file" || exit 1; done
+      - name: The version has a changelog section
+        run: |
+          python build.py
+          version=$(node -p "require('./package.json').version")
+          grep -qx "## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## $version' section"; exit 1; }
+      - name: package.json matches build.py
+        run: git diff --exit-code package.json || { echo "::error::Run python3 build.py and commit package.json"; exit 1; }
+      - name: Every local file the extension loads is packaged
+        run: |
+          packed=$(unzip -Z1 turnkeeper-*.vsix)
+          for name in $(grep -ohE "require\('\./[^']+'\)" *.js | sed -E "s/.*\.\/([^']+)'.*/\1/" | sort -u); do
+            echo "$packed" | grep -qx "extension/${name%.js}.js" || { echo "::error::$name.js is not listed in .vscodeignore"; exit 1; }
+          done
+  # The one check that branch protection requires, so the jobs above can change freely.
+  required:
+    needs: [test, criteria]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.test.result }}" = success && test "${{ needs.criteria.result }}" = success
