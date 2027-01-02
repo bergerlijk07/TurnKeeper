@@ -79,9 +79,9 @@ commands = {"install": "Install Hooks", "uninstall": "Remove Hooks", "showUsage"
             "continueFrom": "Continue from a Past Handoff", "checkSetup": "Check Setup",
             "projectLimits": "Set Limits for This Project"}
 package = {
-    "name": "turnkeeper", "displayName": "TurnKeeper", "publisher": publisher,
+    "name": "turnkeeper-ai", "displayName": "TurnKeeper AI", "publisher": publisher,
     "repository": {"type": "git", "url": "https://github.com/bergerlijk07/TurnKeeper.git"},
-    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.5.0",
+    "categories": ["Other"], "keywords": ["claude", "codex", "copilot", "hooks", "usage", "handoff"], "version": "1.1.0",
     "description": "Turn limits, usage warnings and handoff files for Claude Code, Codex and Copilot",
     "engines": {"vscode": "^1.80.0"}, "main": "./extension.js",
     "activationEvents": ["onStartupFinished", "onUri"], "extensionKind": ["workspace"],
